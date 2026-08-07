@@ -1,2 +1,226 @@
-## 🚧 Project Status
-This project is actively under development. New features and improvements are being added regularly.
+# AMARIS: Autonomous Multi-Agent Research Intelligence System
+
+AMARIS is a full-stack research-paper workspace. A signed-in user creates a chat, uploads one or more PDFs, indexes their text for retrieval, then starts a separate multi-agent analysis job. The system produces structured entities, section and comprehensive summaries, a refined summary with quality score, source-faithfulness signals, knowledge-graph triples, research gaps, related arXiv papers, comparisons, and a literature review. The same chat supports grounded question answering over its indexed papers, with optional web search.
+
+> **Current status:** active development. This README documents the repository as implemented, including operational constraints in [Known limitations](#known-limitations). It does not claim benchmark results or deployment status that are not present in the codebase.
+
+## Architecture
+
+```mermaid
+flowchart TB
+  U[Researcher] --> S[Streamlit UI :8501]
+  S -->|JWT Bearer / HTTP + SSE| F[FastAPI :8000 /api/v1]
+  F --> A[Auth and chat services]
+  F --> I[Upload and background job controller]
+  A --> PG[(PostgreSQL)]
+  A --> R[(Redis)]
+  I --> P[PDF parsing and chunking]
+  P --> Q[(Qdrant)]
+  I --> O[OrchestratorAgent]
+  O --> G[Specialized analysis agents]
+  G --> N[(Neo4j)]
+  G --> PG
+  G --> AR[arXiv API]
+  S -->|Ask question| F
+  F --> QA[Hybrid GraphRAG QA]
+  QA --> Q
+  QA --> N
+  QA --> R
+  QA --> W[Tavily, optional]
+  QA --> L[Groq LLM]
+```
+
+### Processing architecture
+
+```mermaid
+flowchart LR
+  PDF[PDF] --> LDR[PyPDFLoader]
+  LDR --> CLEAN[Clean pages; remove reference tail]
+  CLEAN --> SEC[Section tagging]
+  SEC --> CHUNK[1000-char chunks / 200 overlap]
+  CHUNK --> EMB[all-MiniLM-L6-v2 embeddings]
+  EMB --> Q[(Qdrant research_papers)]
+  Q --> ORCH[Orchestrator]
+  ORCH --> EX[Entity extraction]
+  EX --> SUM[BART section summaries + Groq synthesis]
+  SUM --> CRITIC[Critic / optional refinement]
+  CRITIC --> FAITH[Cross-encoder summary faithfulness]
+  FAITH --> TRIP[LLM triple extraction]
+  TRIP --> TF[Triple faithfulness filter]
+  TF --> KG[Neo4j graph build]
+  KG --> GAP[Gap detection + evidence scoring]
+  GAP --> SNAP[Graph evolution snapshot]
+  SNAP --> X[Comparison, cross-paper gaps, literature review]
+```
+
+## Features
+
+- PDF ingestion with background indexing, file-size validation (50 MB), and per-chat artifact storage.
+- Session-scoped dense retrieval with `sentence-transformers/all-MiniLM-L6-v2` and Qdrant.
+- Hybrid QA: dense Qdrant search, BM25, Neo4j subgraph context, reciprocal-rank fusion, BGE cross-encoder reranking, optional Tavily context, and Groq synthesis.
+- Configurable chat LLM options: `llama-3.1-8b-instant`, `llama-3.3-70b-versatile`, `llama3-70b-8192`, `openai/gpt-oss-20b`, and `openai/gpt-oss-120b`.
+- Structured extraction of title/year, models, datasets, metrics, methods, tasks, findings, limitations, and contributions.
+- Two-stage summarization: local `facebook/bart-large-cnn` section summaries followed by Groq comprehensive synthesis.
+- Critic reflection/refinement, BGE-based sentence support scoring, and triple/gap evidence scoring.
+- Neo4j knowledge graph with paper, model, dataset, task, metric, and method entities plus typed triples.
+- Research-gap detection, related-paper discovery through arXiv, comparison, multi-paper gap detection, and literature-review generation.
+- JWT authentication, Redis-backed chat memory/session/blocklist state, PostgreSQL persistence, SSE chat streaming, and ZIP export.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `api/` | FastAPI application, versioned routers, dependencies, request schemas. |
+| `frontend/` | Streamlit single-page application, auth, sidebar, analysis rendering, export, CSS. |
+| `src/research_intelligence_system/agents/` | Analysis agents and the orchestrator. |
+| `src/research_intelligence_system/rag/` | PDF parsing, embeddings/Qdrant, hybrid retriever, reranker, Groq LLM factory. |
+| `src/research_intelligence_system/knowledge_graph/` | Triple extraction, Neo4j access/building, graph-evolution tracker. |
+| `src/research_intelligence_system/database/` | Async SQLAlchemy models and repositories. |
+| `src/research_intelligence_system/services/` | Auth, chat lifecycle, and Redis services. |
+| `src/research_intelligence_system/tools/` | arXiv discovery and Tavily web-search integration. |
+| `src/research_intelligence_system/scripts/` | Corpus collection and chronological-ingestion utilities. |
+| `src/research_intelligence_system/inference/` | Standalone/fine-tuning inference helpers; not the primary web runtime. |
+| `research/` | Experiment and ablation notebooks. |
+| `go-through.js` | A `docx` generator containing project narrative; it is reference material, not a runtime component. |
+| `main.py`, `template.py` | Historical/scaffolding files; neither is the active API or UI entry point. |
+| `System-Architecture.md` | Detailed implementation architecture. |
+
+## Prerequisites
+
+- Python 3.10+.
+- Docker and Docker Compose for Qdrant, PostgreSQL, Redis, and Neo4j.
+- A Groq API key. Tavily is optional and only used when chat web search is enabled.
+- Local Hugging Face model availability. Embeddings and the reranker are loaded from local cache in parts of the runtime; the first cross-encoder load may download its model.
+- GPU is optional. `torch.cuda.is_available()` selects CUDA for embeddings, BART, and cross-encoder models when available.
+
+## Configuration
+
+Create a local `.env` with these keys. Do not commit this file or real credentials.
+
+```dotenv
+GROQ_API_KEY=
+TAVILY_API_KEY=
+HF_TOKEN=
+HUGGINFACEHUB_API_TOKEN=
+FRONTEND_ORIGIN_URL=http://localhost:8501
+BACKEND_ORIGIN_URL=http://127.0.0.1:8000/api/v1
+DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@127.0.0.1:5432/research_db
+QDRANT_URL=http://127.0.0.1:6333
+REDIS_URL=redis://127.0.0.1:6379/0
+NEO4J_URI=bolt://127.0.0.1:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=
+SECRET_KEY=use-a-long-random-production-secret
+COOKIE_SECRET=use-a-separate-random-secret
+```
+
+`Settings` reads these values in `src/research_intelligence_system/config/settings.py`. `FRONTEND_ORIGIN_URL` is the sole allowed CORS origin, so it must exactly match the Streamlit origin.
+
+## Local setup and run
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+docker compose up -d
+uvicorn api.main:app --host 0.0.0.0 --port 8000
+```
+
+In another terminal:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+streamlit run frontend/app.py
+```
+
+Open `http://localhost:8501`; FastAPI OpenAPI documentation is at `http://localhost:8000/docs`.
+
+The API lifespan initializes PostgreSQL tables, connects Redis, and starts embedding-model prewarming. It connects to Neo4j when graph operations are first requested. `docker-compose.yml` publishes Qdrant `6333/6334`, PostgreSQL `5432`, Redis `6379`, and Neo4j `7474/7687`.
+
+## User workflow
+
+1. Register or sign in; the browser stores a short-lived Redis session id in the URL and uses a JWT bearer token for protected APIs.
+2. Create a chat and upload PDF files. Each upload is written to `artifacts/data/<chat_id>/`, parsed, chunked, embedded, and inserted into Qdrant in a background task.
+3. Polling reports the ingestion state. Once ready, select **Run Analysis**.
+4. A second background task runs the orchestration pipeline and persists outputs. The UI polls `analysis-status`, then displays results and offers a ZIP download.
+5. Ask questions in the chat. The frontend prefers the SSE endpoint and falls back to the non-streaming endpoint if streaming fails.
+
+## Analysis pipeline
+
+| Stage | Component | Output / persistence |
+| --- | --- | --- |
+| 1 | `parse_pdf` | Cleaned PDF pages, heuristic section tags, chunks in Qdrant. |
+| 2 | `ExtractionAgent` | Structured entities and metadata in `PaperAnalysis.entities`. |
+| 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
+| 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |
+| 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores. |
+| 6 | `TripleExtractor` | Validated triples; raw rows are persisted first, while the filtered triple JSON drives downstream display/graph work. |
+| 7 | `GraphBuilder` | Paper/entity nodes and relationship edges, namespaced by `chat_id`. |
+| 8 | `ArxivService` | Up to five entity-driven related-paper records. |
+| 9 | `GapDetectionAgent` | Missing edges, contextual research gaps, future directions, novelty score. |
+| 10 | `GraphEvolutionTracker` | Per-paper PostgreSQL snapshot of graph/gap deltas. |
+| 11 | `ComparisonAgent` | Direct or web-augmented comparison for the chat. |
+| 12 | `detect_cross_paper_gaps` | Cross-paper gaps and field-level insight when more than one paper exists. |
+| 13 | `LiteratureReviewAgent` | Themes, review text, gap summary, directions, quality score. |
+
+Detailed dependency and data-flow diagrams are in [System-Architecture.md](System-Architecture.md).
+
+## API overview
+
+All routes below are prefixed with `/api/v1`. Protected routes require `Authorization: Bearer <access_token>`.
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `POST` | `/auth/register` | Create a user. |
+| `POST` | `/auth/login` | Return JWT and Redis session id. |
+| `POST` | `/auth/logout` | Blocklist the current JWT until expiry. |
+| `GET` / `DELETE` | `/auth/session/{session_id}` | Restore or remove Redis session data. |
+| `POST` / `GET` | `/chats` | Create or list the current user's chats. |
+| `GET` | `/chats/{chat_id}/history` | Load persisted messages. |
+| `PATCH` / `DELETE` | `/chats/{chat_id}` | Rename or remove a chat. |
+| `POST` | `/chats/{chat_id}/upload` | Upload one PDF and queue ingestion. |
+| `GET` | `/chats/{chat_id}/status` | Read in-memory ingestion status. |
+| `POST` | `/chats/{chat_id}/analyze` | Start the background analysis pipeline. |
+| `GET` | `/chats/{chat_id}/analysis-status` | Read in-memory analysis status. |
+| `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper and cross-paper outputs. |
+| `POST` | `/chats/{chat_id}/message` | Get a complete QA answer. |
+| `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer ending with `[DONE]`. |
+| `GET` | `/health` | Check PostgreSQL and Redis connectivity. |
+
+## Storage and retention
+
+- **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, and graph snapshots.
+- **Qdrant:** chunk embeddings in the `research_papers` collection; retrieval is filtered by `metadata.chat_id`.
+- **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
+- **Redis:** last 10 chat messages for 24 hours, one-day session records, and JWT blocklist entries whose TTL equals the remaining token lifetime.
+- **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/`.
+- **Caches:** PDF parse cache (1 hour), BM25 cache (5 minutes), vector-search cache (60 seconds), reranker cache (5 minutes), and QA-answer cache (5 minutes).
+
+## Security notes
+
+- Passwords are bcrypt hashes; access tokens are HS256 JWTs with a one-day TTL.
+- The server checks chat ownership before chat, upload, analysis, and message operations.
+- Uploaded files must have a `.pdf` extension and be at most 50 MB. Names are prefixed with a generated UUID before writing to disk.
+- Use distinct long random secrets and non-default database credentials outside local development. The compose defaults and any local `.env` values are not production-safe.
+
+## Known limitations
+
+- `Dockerfile` is empty; the checked-in deployment path is Docker Compose for backing services plus locally launched Python processes.
+- Ingestion and analysis statuses are module-level dictionaries. They are lost on API restart and are not shared across multiple API workers.
+- The health endpoint currently checks PostgreSQL and Redis only, not Qdrant, Neo4j, Groq, or Tavily.
+- `app.py` is an older launcher referencing `frontend/ui.py`, which is not present. Start the components with the commands above.
+- The orchestration section fetches Qdrant chunks by `chat_id`, not individual paper id. In a multi-PDF chat, per-paper analysis can therefore receive the chat's combined chunk set.
+- Triple rows are saved before the in-memory triple faithfulness filter; the JSON triple field is updated with filtered results, while existing `KnowledgeTriple` rows are not deleted.
+- Several runtime imports used by the source, such as `langgraph`, `langchain-text-splitters`, and `pydantic-settings`, should be verified against the current `requirements.txt` before a fresh environment is deployed.
+- There are no automated tests or CI checks beyond the placeholder `.github/workflows/.gitkeep` in this repository.
+
+## Documentation and research utilities
+
+- [System-Architecture.md](System-Architecture.md) is the complete implementation architecture, including the data model and operational behavior.
+- `go-through.js` creates a standalone Word document narrative. It includes historical claims and design descriptions; source code and this documentation take precedence where they differ.
+- `src/research_intelligence_system/scripts/corpus_collector.py` supports corpus retrieval, and `chronological_ingestion.py` supports ordered multi-paper experiments and graph-evolution reporting.
+- `research/experiments.ipynb` and `research/ablation_study.ipynb` are exploratory notebooks.
+
+## License
+
+No license file is included in the repository.

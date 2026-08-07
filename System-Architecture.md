@@ -1,276 +1,289 @@
-# Autonomous Multi-Agent Research Intelligence System
-
-## Full System Architecture Documentation
-
-------------------------------------------------------------------------
-
-# 1. Overview
-
-The Autonomous Multi-Agent Research Intelligence System is an advanced
-AI platform designed to: - Ingest research papers (PDF) - Extract
-structured scientific information - Generate summaries - Compare
-multiple papers - Build knowledge graphs - Produce literature reviews -
-Perform self-reflection for quality improvement - Tells how to implement that research paper
-
-The system integrates: - Generative AI - Agentic AI - Deep Learning -
-NLP - Retrieval-Augmented Generation (RAG) - Knowledge Graph reasoning
-
-------------------------------------------------------------------------
-
-# 2. High-Level Architecture
-
-## Layered Architecture
-
-User Interface Layer\
-↓\
-API & Orchestration Layer\
-↓\
-Multi-Agent Intelligence Layer\
-↓\
-Retrieval + Deep Learning Layer\
-↓\
-Storage & Knowledge Layer
-
-------------------------------------------------------------------------
-
-# 3. Layer-by-Layer Breakdown
-
-## 3.1 User Interface Layer
-
-### Technologies
-
--   Streamlit
--   Graph visualization (PyVis / Neo4j Bloom)
-
-### Features
-
--   Upload research papers (PDF)
--   Ask research-related queries
--   Generate structured summaries
--   Compare multiple papers
--   Generate literature reviews
--   Visualize knowledge graphs
--   Export/download structured outputs
-
-------------------------------------------------------------------------
-
-## 3.2 API & Orchestration Layer
-
-### Technologies
-
--   FastAPI
--   LangGraph (Agent orchestration)
--   Redis (State management)
-
-### Responsibilities
-
--   Route user requests
--   Maintain multi-agent memory
--   Execute agent workflows
--   Manage asynchronous tasks
--   Handle system state transitions
-
-------------------------------------------------------------------------
-
-## 3.3 Multi-Agent Intelligence Layer
-
-This is the core reasoning layer of the system.
-
-## There Will be main agent that will controll all the agents.
-
-### 1. Paper Parsing Agent
-
--   Converts PDF to structured text
--   Detects sections (Abstract, Methods, Results, Conclusion)
--   Uses scientific language models (e.g., SciBERT)
-
-### 2. Structured Extraction Agent
-
-Extracts: - Dataset names - Model architectures - Metrics -
-Hyperparameters - Results
-
-Uses: - Fine-tuned NER model (SciBERT/BioBERT)
-
-Output Format: { "dataset": "...", "model": "...", "metric": "...",
-"result": "..." }
-
-### 3. Summarizer Agent (Deep Learning Component)
-
-Model: - Fine-tuned T5 / BART
-
-Generates structured summaries: - Problem - Methodology - Results -
-Strengths - Limitations
-
-### 4. Critic / Self-Reflection Agent
-
--   Evaluates summary completeness
--   Detects missing entities
--   Identifies logical inconsistencies
--   Regenerates improved output
-
-### 5. Comparison Agent
-
--   Compares multiple structured papers
--   Generates comparison tables
--   Ranks based on metrics
--   Identifies evolution trends
-
-### 6. Literature Review Generator Agent
-
--   Uses structured outputs + retrieved embeddings
--   Generates thematic review
--   Identifies research gaps
--   Suggests future directions
-
-### 7. Implementation Planner Agent
--   Gives structured output 
--   Gives Plan to how to implement that research paper
-
-### 8. Improvement Agent
-- Gives suggestions that how the reseach can be improved
-
-------------------------------------------------------------------------
-
-## 3.4 Retrieval + Deep Learning Layer
-
-### 3.4.1 Embedding & RAG Pipeline
-
-Flow: Paper → Chunking → Embedding → Vector DB\
-User Query → Embedding → Similarity Search → Context → LLM
-
-Embedding Models: - All mini lm
-
-Vector Database: -  Qdrant
-
-### 3.4.2 Trained Deep Learning Models
-
-  Component                  Model
-  -------------------------- ---------------------
-  Summarization              Fine-tuned T5
-
-
-### 3.4.3 Knowledge Graph Builder
-
-Extracts triples: (Entity A) --- relation → (Entity B)
-
-Examples: - (ResNet) --- trained_on → (ImageNet) - (Transformer) ---
-improves → (Long-range dependencies)
-
-Graph Database: - Neo4j
-
-Enables: - Query-based reasoning - Concept exploration - Visualization
-
-------------------------------------------------------------------------
-
-## 3.5 Storage Layer
-
-### Components
-
--   PostgreSQL → Structured metadata
--   Qdrant → Embeddings
--   Neo4j → Knowledge Graph
--   Local Storage -> PDFs
-
-------------------------------------------------------------------------
-
-# 4. Complete Data Flow
-
-## 4.1 Paper Upload Flow
-
-1.  User uploads PDF
-2.  Parsing Agent extracts sections
-3.  Extraction Agent identifies structured entities
-4.  Summarizer Agent generates summary
-5.  Critic Agent refines summary
-7. Implementation Agents gives plan for how to implement the paper
-6.  Data stored in:
-    -   PostgreSQL (metadata)
-    -   Vector DB (embeddings)
-    -   Neo4j (knowledge triples)
-
-------------------------------------------------------------------------
-
-## 4.2 Query Flow (RAG)
-
-1.  User submits query
-2.  Query converted to embedding
-3.  Top-K similar chunks retrieved
-4.  Relevant structured data fetched
-5.  LLM generates response
-6.  Self-Reflection Agent validates output
-
-------------------------------------------------------------------------
-
-# 5. Agent Execution Graph
-
-## Paper Processing
-
-Parsing Agent\
-↓\
-Extraction Agent\
-↓\
-Summarizer Agent\
-↓\
-Critic Agent\
-↓\
-Storage Layer
-
-## Multi-Paper Comparison
-
-Retrieve Structured Data\
-↓\
-Comparison Agent\
-↓\
-Literature Review Agent\
-↓\
-Reflection Agent
-
-------------------------------------------------------------------------
-
-# 6. Evaluation Metrics
-
-## Retrieval
-
--   Recall@K
--   Mean Reciprocal Rank (MRR)
-
-## Summarization
-
--   ROUGE
--   BERTScore
-
-## NER
-
--   Precision
--   Recall
--   F1-Score
-
-## Agentic Evaluation
-
--   Summary completeness score
--   Hallucination rate
--   Self-reflection improvement percentage
-
-------------------------------------------------------------------------
-
-# 7. Advanced Extensions (Optional)
-
--   Memory compression agent
--   Prompt optimization agent
--   Temporal research trend analyzer
--   Automated research gap scoring
--   Hallucination detection classifier
-
-------------------------------------------------------------------------
-
-# 8. Expected Outcomes
-
--   Fully functional multi-agent research assistant
--   Structured research comparison engine
--   Knowledge graph reasoning system
--   Publishable-level evaluation framework
--   Resume-ready advanced AI system
-
-------------------------------------------------------------------------
-
-End of Architecture Document
+# AMARIS System Architecture
+
+## 1. Scope and implementation status
+
+This document describes the code currently present in the repository. AMARIS is a local/full-stack research-paper analysis application: Streamlit is the browser-facing UI, FastAPI is the API boundary, PostgreSQL is durable application storage, Redis holds ephemeral state, Qdrant holds paper chunk vectors, Neo4j holds knowledge-graph data, Groq supplies hosted generation, and arXiv/Tavily provide external research context.
+
+The primary runtime entry points are `api/main.py` and `frontend/app.py`. Root-level `app.py` is not the current launcher because it references a missing `frontend/ui.py`; root-level `main.py` is a historical duplicate of triple-extraction code. `go-through.js` is a Word-document generator, not an application service.
+
+## 2. Component architecture
+
+```mermaid
+flowchart TB
+  subgraph Client[Presentation]
+    UI[Streamlit frontend/app.py]
+    ZIP[ZIP exporter]
+  end
+  subgraph API[FastAPI api/main.py]
+    AUTH[auth_router]
+    CHAT[chat_router]
+    PAPER[paper_router]
+    HEALTH[health_router]
+  end
+  subgraph Application[Application services]
+    AS[AuthService]
+    CS[ChatService]
+    PP[Paper processing pipeline]
+    OR[OrchestratorAgent]
+    QA[QA system]
+  end
+  subgraph Models[Local and hosted inference]
+    BART[facebook/bart-large-cnn]
+    EMB[all-MiniLM-L6-v2]
+    BGE[BAAI/bge-reranker-base]
+    GROQ[Groq ChatGroq]
+  end
+  subgraph Data[Data services]
+    PG[(PostgreSQL)]
+    REDIS[(Redis)]
+    QDRANT[(Qdrant)]
+    NEO[(Neo4j)]
+    FS[artifacts/data]
+  end
+  subgraph External[External services]
+    ARXIV[arXiv]
+    TAVILY[Tavily]
+  end
+  UI --> API
+  UI --> ZIP
+  API --> Application
+  AS --> PG & REDIS
+  CS --> PG & REDIS & QA
+  PAPER --> FS & PP & OR
+  PP --> QDRANT & EMB
+  OR --> BART & BGE & GROQ & ARXIV & PG & NEO
+  QA --> QDRANT & NEO & BGE & GROQ & TAVILY & PG
+```
+
+### Boundary responsibilities
+
+| Layer | Modules | Responsibility |
+| --- | --- | --- |
+| Presentation | `frontend/` | Authentication UI, chat navigation, uploads, polling, SSE rendering, analysis cards, export. |
+| HTTP/API | `api/` | Versioned routes under `/api/v1`, JWT dependencies, CORS, gzip, lifespan, timing/error middleware. |
+| Application | `services/`, `pipeline/`, `core/` | Authentication, chat persistence/memory, ingestion, orchestration, QA synthesis. |
+| Intelligence | `agents/`, `rag/`, `knowledge_graph/` | Extraction, summary/reflection, grounded triples/gaps, graph building, retrieval and reranking. |
+| Persistence | `database/`, Redis/Qdrant/Neo4j adapters | Durable records, ephemeral state, vectors, graph. |
+| Integration | `tools/` | arXiv related-paper discovery and Tavily search. |
+
+## 3. Runtime lifecycle
+
+At FastAPI startup, `lifespan()` creates SQLAlchemy tables with `init_db()`, opens the Redis singleton, and schedules embedding initialization in an executor. The application then serves one Uvicorn worker on port 8000. HTTP middleware gzip-compresses responses larger than 1 KB, restricts CORS to `FRONTEND_ORIGIN_URL`, adds `X-Response-Time-Ms`, and returns a JSON 500 for uncaught exceptions.
+
+The Streamlit page loads global CSS, attempts to restore a Redis session when the URL has `?sid=...`, loads chats, and drives all backend work through `requests`. It uses synchronous polling for ingestion and analysis. For QA it posts to the SSE endpoint, appends streamed events until `[DONE]`, and uses a regular POST fallback when streaming errors.
+
+## 4. Authentication and authorization
+
+```mermaid
+sequenceDiagram
+  participant UI as Streamlit
+  participant API as FastAPI
+  participant DB as PostgreSQL
+  participant R as Redis
+  UI->>API: POST /auth/register
+  API->>DB: bcrypt hash and insert User
+  UI->>API: POST /auth/login
+  API->>DB: verify bcrypt hash
+  API->>API: create HS256 JWT, 1-day exp and jti
+  API->>R: store session:{id}, TTL 24h
+  API-->>UI: access_token + session_id
+  UI->>API: protected request with Bearer JWT
+  API->>R: reject if blocklist:{jti} exists
+  API->>DB: verify chat belongs to user where applicable
+```
+
+`User`, `Chat`, `Message`, and all chat-associated analysis tables are durable. Chats use soft deletion (`is_deleted`). Redis retains the hot tail of chat history (10 messages, 24 hours), session restoration data (24 hours), and token blocklist entries for the token's remaining lifetime.
+
+## 5. PDF ingestion
+
+```mermaid
+sequenceDiagram
+  participant UI
+  participant API
+  participant Disk as artifacts/data/<chat_id>
+  participant Parser
+  participant Q as Qdrant
+  participant DB as PostgreSQL
+  UI->>API: POST /chats/{id}/upload (PDF)
+  API->>API: validate owner, extension, <= 50 MB
+  API->>Disk: UUID-prefixed file write
+  API->>API: create background _run_ingest task
+  API-->>UI: status=processing
+  API->>Parser: PyPDFLoader, cleaning, section tagging, chunking
+  Parser->>Q: embed batches of 64 and upsert
+  API->>DB: create pending PaperAnalysis + update title
+  UI->>API: GET /chats/{id}/status until ready/failed
+```
+
+`pdf_parser.py` loads pages through a four-worker executor, removes the reference/bibliography tail, strips non-ASCII characters, normalizes whitespace, rejects pages shorter than 30 characters, and applies header-based heuristic section labels. It invokes `ParsingAgent` before `RecursiveCharacterTextSplitter` creates 1,000-character chunks with 200-character overlap. Chunks under 50 characters are discarded; retained chunks include `chat_id`, section, and character count metadata.
+
+`FastGPUEmbeddings` runs `sentence-transformers/all-MiniLM-L6-v2` on CUDA when available, otherwise CPU, and stores normalized 384-dimensional vectors in the Qdrant `research_papers` collection. Ingestion creates a `PaperAnalysis` row with MD5 file hash and `pending` status; it does not currently deduplicate against the hash.
+
+## 6. Analysis orchestration
+
+`OrchestratorAgent.run_full_analysis()` runs a per-paper workflow and then runs cross-paper stages. It marks each paper `running`, records errors/status in PostgreSQL, and treats several optional integrations as non-fatal. It coordinates Groq use through a central rolling-window token budget and a minimum inter-completion gap.
+
+```mermaid
+flowchart TD
+  START[Triggered analysis] --> LOAD[Load PaperAnalysis + sections from Qdrant]
+  LOAD --> ENT[ExtractionAgent]
+  ENT --> SUM[SummarizerAgent]
+  SUM --> CRIT[CriticAgent]
+  CRIT --> HALL[Summary faithfulness scoring]
+  HALL --> TRI[TripleExtractor]
+  TRI --> TF[Triple faithfulness filter]
+  TF --> BUILD[GraphBuilder / Neo4j]
+  BUILD --> ARX[Related papers from arXiv]
+  ARX --> GAP[GapDetectionAgent]
+  GAP --> GS[Gap evidence scoring]
+  GS --> SNAP[Graph evolution snapshot]
+  SNAP --> DONE[Mark paper complete]
+  DONE --> CMP[ComparisonAgent]
+  CMP --> CPG[Cross-paper gap detection if >1 paper]
+  CPG --> LIT[LiteratureReviewAgent]
+```
+
+### Agents
+
+| Component | Main behavior | Important output |
+| --- | --- | --- |
+| `ExtractionAgent` | Groq JSON extraction with retry/validation. | Entity lists and paper metadata. |
+| `SummarizerAgent` | Local BART summaries per section, then Groq synthesis. | Section summaries plus `comprehensive` summary. |
+| `CriticAgent` | Scores and may refine the summary through a LangGraph loop. | Refined summary, quality score, missing entities, validation. |
+| `hallucination_detector` | BGE cross-encoder scores summary sentences against up to 10 chunks. | Hallucination/faithfulness rate and unsupported sentences. |
+| `TripleExtractor` | Cleans math noise, asks Groq for up to 25 typed triples, validates and deduplicates. | Triples with confidence. |
+| Triple filter | Cross-encoder checks `subject relation object` claims against source chunks. | Filtered triple JSON with faithfulness scores. |
+| `GraphBuilder` | Writes paper/entity nodes, entity-to-paper edges, and triple edges. | Chat-scoped Neo4j graph. |
+| `ArxivService` | Builds an entity/title query and returns related arXiv records. | `similar_papers`. |
+| `GapDetectionAgent` | Uses graph-derived missing relations plus LLM interpretation. | Missing edges, gap records, directions, novelty. |
+| Gap scorer | Scores supplied supporting evidence against chunks. | `evidence_score`, `evidence_grounded`. |
+| `ComparisonAgent` | Builds comparison output from uploaded analyses and related papers. | Table, ranking, trends, positioning. |
+| `detect_cross_paper_gaps` | Runs only for a multi-paper chat. | Cross-paper gaps, field insight, novelty. |
+| `LiteratureReviewAgent` | Extracts themes and generates a review via a retrying LangGraph. | Review text, themes, quality, gaps and directions. |
+
+### Rate limiting and concurrency
+
+`GroqRateLimiter` maintains a per-model 60-second token reservation ledger and enforces a 4-second inter-stage completion gap. Agent methods that self-throttle call the synchronous limiter in graph nodes; other public methods are paired with `notify_groq_complete()` by the orchestrator. CPU/GPU blocking operations are dispatched through thread pools, including PDF work, embeddings, reranking, graph builds, and cross-encoder faithfulness checks.
+
+## 7. Knowledge graph and research-gap architecture
+
+```mermaid
+flowchart LR
+  E[Extracted entities] --> EN[Neo4j Model/Dataset/Task/Metric/Method nodes]
+  T[Validated triples] --> RE[Typed relationship edges]
+  P[PaperAnalysis] --> PN[Paper node]
+  PN --> CM[CONTAINS_MODEL]
+  PN --> UD[USES_DATASET]
+  EN --> GAP[Read node sets and relationship sets]
+  RE --> GAP
+  GAP --> LLM[Contextualize graph gaps with Groq]
+  LLM --> SNAP[Persist evolution snapshot]
+```
+
+Neo4j node identity uses `chat_id` as a namespace. `Paper` is unique on `paper_id`; model, dataset, task, metric, and method nodes use `(name, chat_id)` node keys. Graph edges include direct triples and `CONTAINS_MODEL`/`USES_DATASET` links. Allowed triple relationships are:
+
+`TRAINED_ON`, `EVALUATED_ON`, `ACHIEVES`, `USES`, `IMPROVES_OVER`, `PROPOSED_BY`, `APPLIED_TO`, `COMPARED_WITH`, `BASED_ON`, `REPLACES`, `OUTPERFORMS`, `BOUNDED_BY`, and `EXTENDS`.
+
+The triple extractor prioritizes result, methodology, abstract, conclusion, and introduction text, strips common LaTeX/formula patterns, rejects invalid relations/pure numeric/math entities, sorts `ACHIEVES` triples first, and caps its requested output at 25. The gap agent combines graph queries with LLM contextualization, so the final gap prose remains generative even when its candidate missing relationships are graph-derived.
+
+`GraphEvolutionTracker` saves a `GraphSnapshot` after each processed paper: node/edge counts and deltas, current gaps, gaps opened/closed, closure rate, velocity, and serialized gap keys. It can derive a chartable evolution curve, persistent gaps, and aggregate velocity statistics. No API route exposes these tracker methods in the current router set.
+
+## 8. Hybrid GraphRAG QA
+
+```mermaid
+flowchart TD
+  Q[User question plus recent chat history] --> SEC[Infer section hint]
+  SEC --> D[Qdrant dense retrieval, k=20]
+  SEC --> B[Build/use per-chat BM25, k=20]
+  SEC --> G[Extract query entities and ask Neo4j subgraph]
+  D --> RRF[Reciprocal rank fusion, k=60]
+  B --> RRF
+  RRF --> RR[BGE cross-encoder rerank to 5]
+  G --> CTX[Graph context]
+  RR --> CTX
+  CTX --> LLM[Groq answer synthesis]
+  WEB[Optional Tavily search] --> LLM
+  PA[Structured paper analysis from PostgreSQL] --> LLM
+  LLM --> SSE[SSE tokens or JSON answer]
+```
+
+`ChatService` takes the recent Redis memory, keeps the last six messages, truncates assistant answers in prompt history, stores both request and response in Redis and PostgreSQL, and sends the resolved query to `qa_system`. `qa_system` runs retrieval, optional web search, and a compact structured-analysis lookup concurrently with timeouts of 30, 10, and 5 seconds. It synthesizes with the selected Groq model, returns a heuristic confidence score, and caches qualifying answers for five minutes.
+
+The retriever filters Qdrant by `metadata.chat_id`, creates a per-chat BM25 index from current Qdrant chunks, applies a heuristic section filter for query terms such as method/results, performs reciprocal-rank fusion, and reranks textual candidates with `BAAI/bge-reranker-base`. Graph context is added separately as natural-language triples. Failure of BM25 or Neo4j context is non-fatal.
+
+## 9. Data model
+
+| Table | Core contents |
+| --- | --- |
+| `users` | UUID, unique email/username, bcrypt hash, activation state. |
+| `chats` | User owner, title, LLM selection, web-search preference, soft-delete flag/timestamps. |
+| `messages` | Chat role/content, source and confidence metadata. |
+| `paper_analyses` | Filename/hash, entity and summary JSON, refined/critic outputs, faithfulness, triples, related papers, gaps, novelty, status/error. |
+| `knowledge_triples` | Queryable per-paper/chat triple rows and confidence. |
+| `paper_comparisons` | Paper ids, comparison type/table, ranking, trends, positioning, web-paper records. |
+| `literature_reviews` | Themes, review, gap summary, directions, quality, cross-paper fields. |
+| `graph_snapshots` | Ordered graph/gap evolution metrics and snapshot JSON. |
+
+`PaperAnalysis` is the primary read model returned by the analysis endpoint. Qdrant and Neo4j do not replace this relational record; they serve semantic retrieval and relationship traversal respectively.
+
+## 10. HTTP interface
+
+All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under `/chats`, and `/health`.
+
+| Endpoint | Auth | Notes |
+| --- | --- | --- |
+| `POST /auth/register`, `POST /auth/login` | No | Login creates JWT and Redis session. |
+| `POST /auth/logout` | Bearer | Blocklists the presented JWT. |
+| `GET/DELETE /auth/session/{id}` | No | Restores/deletes opaque Redis session data. |
+| `POST/GET /chats` | Bearer | Creates/lists owned chats. |
+| `GET/PATCH/DELETE /chats/{id}` variants | Bearer | History, rename, deletion routes validate chat owner. |
+| `POST /chats/{id}/upload` | Bearer | Queues a single multipart PDF ingestion. |
+| `GET /chats/{id}/status` | Bearer parameter unused | In-memory ingestion state. |
+| `POST /chats/{id}/analyze` | Bearer | Queues full analysis. |
+| `GET /chats/{id}/analysis-status` | Bearer parameter unused | In-memory analysis state. |
+| `GET /chats/{id}/analysis` | Bearer | Consolidated persisted analysis. |
+| `POST /chats/{id}/message` | Bearer | Complete QA JSON response. |
+| `POST /chats/{id}/stream` | Bearer | `text/event-stream`, events end in `[DONE]`. |
+| `GET /health` | No | PostgreSQL and Redis state only. |
+
+## 11. Deployment topology
+
+`docker-compose.yml` defines four stateful development services: Qdrant, PostgreSQL 17, Redis 8.4, and Neo4j 5.26 Community. Volumes preserve their data. The Python API and Streamlit UI run outside that Compose file, and the repository's `Dockerfile` is empty.
+
+```text
+Browser -> Streamlit :8501 -> FastAPI :8000
+                                  |-> PostgreSQL :5432
+                                  |-> Redis :6379
+                                  |-> Qdrant :6333
+                                  |-> Neo4j Bolt :7687
+                                  |-> Groq / Tavily / arXiv over HTTPS
+```
+
+For production, replace Compose credentials and volumes with managed or hardened equivalents; terminate TLS in front of both applications; move background state/jobs out of process; ensure all services are observable; and run only dependencies verified in a locked environment.
+
+## 12. Operational constraints and technical debt
+
+1. Background jobs and their status dictionaries are process-local. Restarts lose state, and multi-worker/multi-instance API deployments cannot reliably report job status.
+2. Upload accepts PDFs sequentially from the UI, while the router accumulates pending paths and schedules ingestion tasks. The current behavior should be refactored to a durable job queue before concurrent multi-user deployment.
+3. The orchestrator's section fetch is scoped by chat, not `paper_id`; multiple papers in a chat can contaminate each per-paper analysis context.
+4. Triple database rows are inserted before faithfulness filtering. The `PaperAnalysis.triples` JSON is updated after filtering, leaving potential divergence from `knowledge_triples` rows.
+5. Graph cleanup is not called by `delete_chat_session`; Qdrant, Redis, PDFs, and caches are cleared, but Neo4j graph cleanup would require `GraphBuilder.delete_chat_graph()` to be invoked.
+6. Qdrant and Neo4j connectivity are not included in `/health`, despite being required for important runtime paths.
+7. The code imports dependencies not evidently listed in `requirements.txt`, including `langgraph`, `langchain-text-splitters`, and `pydantic-settings`. Reconcile and lock dependencies before deployment.
+8. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
+
+## 13. Supporting and non-runtime modules
+
+- `scripts/corpus_collector.py`: corpus acquisition utility.
+- `scripts/chronological_ingestion.py`: batching/ordered ingestion helper for graph-evolution experiments; it references evolution endpoints that are not registered in the current API routers.
+- `inference/summarization_model.py`: standalone FLAN-T5-small + LoRA abstract summarizer, separate from the BART/Groq web pipeline.
+- `inference/ner_model.py` and `inference/inference_classification_model.py`: standalone inference helpers, not wired into the API flow.
+- `evaluation/metrics.py`: evaluation metric utilities.
+- `research/*.ipynb`: experiments and ablation notebooks.
+- `template.py`: repository scaffold generator; it is not part of the web runtime.
+
+## 14. Configuration reference
+
+Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY`, `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINFACEHUB_API_TOKEN`, and `COOKIE_SECRET` are also loaded by `Settings`.
+
+Do not record real keys, default credentials, or production secret material in project documentation. See [README.md](README.md) for a safe environment-variable template and local startup commands.
