@@ -1,0 +1,16 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+*.egg-info
+.env
+.env.*
+logs/*
+hf_cache/*
+research/
+notebooks/
+*.ipynb
+.pytest_cache
+.mypy_cache
+.ruff_cache
