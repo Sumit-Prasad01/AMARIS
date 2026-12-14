@@ -1,28 +1,47 @@
-from pydantic_settings import BaseSettings
-import os
-from typing import List
+from __future__ import annotations
+
+from typing import Optional
+
 from dotenv import load_dotenv
+from pydantic import AliasChoices, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
 load_dotenv()
 
+
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
 
-    GROQ_API_KEY: str =  os.getenv("GROQ_API_KEY")
-    TAVILY_API_KEY: str = os.getenv("TAVILY_API_KEY")
-    HF_TOKEN : str = os.getenv("HF_TOKEN")
-    HUGGINFACEHUB_API_TOKEN : str = os.getenv("HUGGINFACEHUB_API_TOKEN")
-    FRONTEND_ORIGIN_URL : str = os.getenv("FRONTEND_ORIGIN_URL")
-    BACKEND_ORIGIN_URL : str = os.getenv("BACKEND_ORIGIN_URL")
-    DATABASE_URL : str = os.getenv("DATABASE_URL")
-    QDRANT_URL : str = os.getenv("QDRANT_URL")
-    SECRET_KEY : str = os.getenv("SECRET_KEY")
-    REDIS_URL : str = os.getenv("REDIS_URL")
-    COOKIE_SECRET : str = os.getenv("COOKIE_SECRET")
-    NEO4J_URI : str = os.getenv("NEO4J_URI")
-    NEO4J_USER : str = os.getenv("NEO4J_USER")
-    NEO4J_PASSWORD : str = os.getenv("NEO4J_PASSWORD")
+    GROQ_API_KEY: Optional[str] = None
+    TAVILY_API_KEY: Optional[str] = None
+    HF_TOKEN: Optional[str] = None
+    HUGGINGFACEHUB_API_TOKEN: Optional[str] = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "HUGGINGFACEHUB_API_TOKEN",
+            "HUGGINFACEHUB_API_TOKEN",
+        ),
+    )
 
-    class Config:
-        env_file = ".env"
+    FRONTEND_ORIGIN_URL: str = "http://localhost:8501"
+    BACKEND_ORIGIN_URL: str = "http://127.0.0.1:8000/api/v1"
+    DATABASE_URL: str = ""
+    QDRANT_URL: str = "http://127.0.0.1:6333"
+    SECRET_KEY: str = ""
+    REDIS_URL: str = "redis://127.0.0.1:6379/0"
+    COOKIE_SECRET: Optional[str] = None
+    NEO4J_URI: str = "bolt://127.0.0.1:7687"
+    NEO4J_USER: str = "neo4j"
+    NEO4J_PASSWORD: str = ""
+
+    @property
+    def HUGGINFACEHUB_API_TOKEN(self) -> Optional[str]:
+        """Backwards-compatible alias for the historical typo."""
+        return self.HUGGINGFACEHUB_API_TOKEN
 
 
 settings = Settings()

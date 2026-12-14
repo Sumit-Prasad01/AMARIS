@@ -29,6 +29,7 @@ from src.research_intelligence_system.constants import (
     COLLECTION_NAME, EMBED_BATCH_SIZE, HF_MODEL_NAME, VECTOR_DIM
 )
 from src.research_intelligence_system.utils.custom_exception import CustomException
+from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
 
@@ -75,10 +76,10 @@ class FastGPUEmbeddings(Embeddings):
     def __init__(self):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         logger.info(f"Loading embedding model on {self.device.upper()} …")
-        self.model = SentenceTransformer(
+        self.model = load_with_local_fallback(
+            SentenceTransformer,
             HF_MODEL_NAME,
             device=self.device,
-            local_files_only=True,
         )
         logger.info("Embedding model ready.")
 

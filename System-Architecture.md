@@ -4,7 +4,7 @@
 
 This document describes the code currently present in the repository. AMARIS is a local/full-stack research-paper analysis application: Streamlit is the browser-facing UI, FastAPI is the API boundary, PostgreSQL is durable application storage, Redis holds ephemeral state, Qdrant holds paper chunk vectors, Neo4j holds knowledge-graph data, Groq supplies hosted generation, and arXiv/Tavily provide external research context.
 
-The primary runtime entry points are `api/main.py` and `frontend/app.py`. Root-level `app.py` is not the current launcher because it references a missing `frontend/ui.py`; root-level `main.py` is a historical duplicate of triple-extraction code. `go-through.js` is a Word-document generator, not an application service.
+The primary runtime entry points are `api/main.py` and `frontend/app.py`. Legacy root-level files (`app.py`, `main.py`, and `template.py`) are archived under `archive/`. `go-through.js` is a Word-document generator, not an application service.
 
 ## 2. Component architecture
 
@@ -248,7 +248,7 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 
 ## 11. Deployment topology
 
-`docker-compose.yml` defines four stateful development services: Qdrant, PostgreSQL 17, Redis 8.4, and Neo4j 5.26 Community. Volumes preserve their data. The Python API and Streamlit UI run outside that Compose file, and the repository's `Dockerfile` is empty.
+`docker-compose.yml` defines the four stateful backing services (Qdrant, PostgreSQL 17, Redis 8.4, and Neo4j 5.26 Community) with health checks and named volumes. The FastAPI API and Streamlit UI run locally from `.venv` so local models can use the host GPU directly.
 
 ```text
 Browser -> Streamlit :8501 -> FastAPI :8000
@@ -269,8 +269,7 @@ For production, replace Compose credentials and volumes with managed or hardened
 4. Triple database rows are inserted before faithfulness filtering. The `PaperAnalysis.triples` JSON is updated after filtering, leaving potential divergence from `knowledge_triples` rows.
 5. Graph cleanup is not called by `delete_chat_session`; Qdrant, Redis, PDFs, and caches are cleared, but Neo4j graph cleanup would require `GraphBuilder.delete_chat_graph()` to be invoked.
 6. Qdrant and Neo4j connectivity are not included in `/health`, despite being required for important runtime paths.
-7. The code imports dependencies not evidently listed in `requirements.txt`, including `langgraph`, `langchain-text-splitters`, and `pydantic-settings`. Reconcile and lock dependencies before deployment.
-8. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
+7. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
 
 ## 13. Supporting and non-runtime modules
 
@@ -280,10 +279,10 @@ For production, replace Compose credentials and volumes with managed or hardened
 - `inference/ner_model.py` and `inference/inference_classification_model.py`: standalone inference helpers, not wired into the API flow.
 - `evaluation/metrics.py`: evaluation metric utilities.
 - `research/*.ipynb`: experiments and ablation notebooks.
-- `template.py`: repository scaffold generator; it is not part of the web runtime.
+- `archive/template.py`: historical repository scaffold generator; not part of the web runtime.
 
 ## 14. Configuration reference
 
-Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY`, `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINFACEHUB_API_TOKEN`, and `COOKIE_SECRET` are also loaded by `Settings`.
+Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY`, `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` configure the Compose PostgreSQL container. `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINGFACEHUB_API_TOKEN` (or legacy `HUGGINFACEHUB_API_TOKEN`), and `COOKIE_SECRET` are also loaded by `Settings`. See `.env.example` and [README.md](README.md) for a safe template.
 
 Do not record real keys, default credentials, or production secret material in project documentation. See [README.md](README.md) for a safe environment-variable template and local startup commands.

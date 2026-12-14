@@ -1,7 +1,7 @@
 """
 router.py — Main API router
 Registers all sub-routers under /api/v1 prefix.
-Import this in main.py and include it in the FastAPI app.
+Import this in api/main.py and include it in the FastAPI app.
 """
 from __future__ import annotations
 

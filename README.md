@@ -81,8 +81,10 @@ flowchart LR
 | `src/research_intelligence_system/scripts/` | Corpus collection and chronological-ingestion utilities. |
 | `src/research_intelligence_system/inference/` | Standalone/fine-tuning inference helpers; not the primary web runtime. |
 | `research/` | Experiment and ablation notebooks. |
+| `scripts/` | End-to-end verification utilities such as `scripts/smoke_test.py`. |
+| `tests/fixtures/` | Small sample fixtures (such as `sample_paper.pdf`) for smoke checks. |
+| `archive/` | Legacy/scaffolding files (`app.py`, `main.py`, `template.py`); not part of the active runtime. |
 | `go-through.js` | A `docx` generator containing project narrative; it is reference material, not a runtime component. |
-| `main.py`, `template.py` | Historical/scaffolding files; neither is the active API or UI entry point. |
 | `System-Architecture.md` | Detailed implementation architecture. |
 
 ## Prerequisites
@@ -95,16 +97,19 @@ flowchart LR
 
 ## Configuration
 
-Create a local `.env` with these keys. Do not commit this file or real credentials.
+Copy `.env.example` to `.env` and fill in local values. Do not commit `.env` or real credentials.
 
 ```dotenv
 GROQ_API_KEY=
 TAVILY_API_KEY=
 HF_TOKEN=
-HUGGINFACEHUB_API_TOKEN=
+HUGGINGFACEHUB_API_TOKEN=
 FRONTEND_ORIGIN_URL=http://localhost:8501
 BACKEND_ORIGIN_URL=http://127.0.0.1:8000/api/v1
-DATABASE_URL=postgresql+asyncpg://USER:PASSWORD@127.0.0.1:5432/research_db
+POSTGRES_USER=change_me_pg_user
+POSTGRES_PASSWORD=change_me_pg_password
+POSTGRES_DB=research_db
+DATABASE_URL=postgresql+asyncpg://change_me_pg_user:change_me_pg_password@127.0.0.1:5432/research_db
 QDRANT_URL=http://127.0.0.1:6333
 REDIS_URL=redis://127.0.0.1:6379/0
 NEO4J_URI=bolt://127.0.0.1:7687
@@ -114,24 +119,38 @@ SECRET_KEY=use-a-long-random-production-secret
 COOKIE_SECRET=use-a-separate-random-secret
 ```
 
-`Settings` reads these values in `src/research_intelligence_system/config/settings.py`. `FRONTEND_ORIGIN_URL` is the sole allowed CORS origin, so it must exactly match the Streamlit origin.
+`Settings` reads these values in `src/research_intelligence_system/config/settings.py`. Both `HUGGINGFACEHUB_API_TOKEN` (preferred) and the legacy spelling `HUGGINFACEHUB_API_TOKEN` are accepted. `FRONTEND_ORIGIN_URL` is the sole allowed CORS origin, so it must exactly match the Streamlit origin.
 
 ## Local setup and run
 
+### 1. Environment and backing services
+
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+cp .env.example .env
+# Fill in GROQ_API_KEY and local service credentials in .env
 docker compose up -d
-uvicorn api.main:app --host 0.0.0.0 --port 8000
 ```
 
-In another terminal:
+### 2. Local Python `.venv` (with GPU support)
+
+```powershell
+uv sync --frozen --group dev --inexact
+# or: python -m venv .venv && .\.venv\Scripts\Activate.ps1 && pip install -r requirements.txt
+```
+
+Run the API and Streamlit UI locally from `.venv` in two terminals:
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+uvicorn api.main:app --host 0.0.0.0 --port 8000
+```
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 streamlit run frontend/app.py
 ```
+
+When GNU `make` is available, `make up && make api` and `make ui` wrap the commands above. Run `python scripts/smoke_test.py --cleanup` against the running API to verify registration, PDF upload, analysis, and QA end to end.
 
 Open `http://localhost:8501`; FastAPI OpenAPI documentation is at `http://localhost:8000/docs`.
 
@@ -205,14 +224,12 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 ## Known limitations
 
-- `Dockerfile` is empty; the checked-in deployment path is Docker Compose for backing services plus locally launched Python processes.
+- `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI and Streamlit locally in `.venv` against containerized backing services.
 - Ingestion and analysis statuses are module-level dictionaries. They are lost on API restart and are not shared across multiple API workers.
 - The health endpoint currently checks PostgreSQL and Redis only, not Qdrant, Neo4j, Groq, or Tavily.
-- `app.py` is an older launcher referencing `frontend/ui.py`, which is not present. Start the components with the commands above.
 - The orchestration section fetches Qdrant chunks by `chat_id`, not individual paper id. In a multi-PDF chat, per-paper analysis can therefore receive the chat's combined chunk set.
 - Triple rows are saved before the in-memory triple faithfulness filter; the JSON triple field is updated with filtered results, while existing `KnowledgeTriple` rows are not deleted.
-- Several runtime imports used by the source, such as `langgraph`, `langchain-text-splitters`, and `pydantic-settings`, should be verified against the current `requirements.txt` before a fresh environment is deployed.
-- There are no automated tests or CI checks beyond the placeholder `.github/workflows/.gitkeep` in this repository.
+- There are no automated unit/integration tests or CI checks beyond `scripts/smoke_test.py` and the placeholder `.github/workflows/.gitkeep` in this repository.
 
 ## Documentation and research utilities
 

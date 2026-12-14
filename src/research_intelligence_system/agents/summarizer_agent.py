@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from langchain_groq import ChatGroq
 from langgraph.graph import END, StateGraph
 from src.research_intelligence_system.core.groq_limiter import wait_for_groq
+from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -40,13 +41,13 @@ class _BARTModel:
                     import torch
                     cls._device    = "cuda" if torch.cuda.is_available() else "cpu"
                     logger.info(f"Loading BART on {cls._device.upper()} …")
-                    cls._tokenizer = BartTokenizer.from_pretrained(
+                    cls._tokenizer = load_with_local_fallback(
+                        BartTokenizer.from_pretrained,
                         "facebook/bart-large-cnn",
-                        local_files_only=True,
                     )
-                    cls._model_obj = BartForConditionalGeneration.from_pretrained(
+                    cls._model_obj = load_with_local_fallback(
+                        BartForConditionalGeneration.from_pretrained,
                         "facebook/bart-large-cnn",
-                        local_files_only=True,
                     ).to(cls._device)
                     cls._model_obj.eval()
                     cls._instance  = True

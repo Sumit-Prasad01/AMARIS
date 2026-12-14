@@ -145,3 +145,9 @@ artifacts/
 data/
 
 hf_cache/
+.ruff_cache/
+
+AMARIS_IMPLEMENTATION_PLAN.md
+docs/*
+uv.lock
+tests/*

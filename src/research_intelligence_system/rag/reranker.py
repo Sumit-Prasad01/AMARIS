@@ -10,6 +10,7 @@ from typing import Dict, List, Tuple
 from sentence_transformers import CrossEncoder
 
 from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
+from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -37,7 +38,7 @@ class _RerankerModel:
             with cls._lock:
                 if cls._instance is None:
                     logger.info("Loading reranker model …")
-                    cls._instance = CrossEncoder(MODEL_NAME, local_files_only=True)
+                    cls._instance = load_with_local_fallback(CrossEncoder, MODEL_NAME)
         return cls._instance
 
 

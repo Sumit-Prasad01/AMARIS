@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 
 # Config paths
@@ -16,7 +15,7 @@ LLM_OPTIONS = [
     "openai/gpt-oss-120b"
 ]
 
-# frontend/ui.py
+# frontend/app.py
 POLL_INTERVAL = 2.0
 MAX_POLLS = 120
 
