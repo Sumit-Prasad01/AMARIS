@@ -295,6 +295,32 @@ class Neo4jService:
         except Exception as e:
             logger.warning(f"[NEO4J] delete failed for chat_id={chat_id}: {e}")
 
+    def delete_paper_graph(self, paper_id: str) -> None:
+        """Delete a single paper's node, edges, and orphaned entity nodes."""
+        try:
+            self._run(
+                "MATCH ()-[r {paper_id: $paper_id}]->() DELETE r",
+                paper_id=str(paper_id),
+            )
+            self._run(
+                "MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p",
+                paper_id=str(paper_id),
+            )
+            self._run(
+                "MATCH (n {paper_id: $paper_id}) WHERE NOT n:Paper AND NOT (n)--() DELETE n",
+                paper_id=str(paper_id),
+            )
+            logger.info(f"[NEO4J] deleted graph for paper_id={paper_id}")
+        except Exception as e:
+            logger.warning(f"[NEO4J] delete paper failed for paper_id={paper_id}: {e}")
+
+    def list_chat_ids(self) -> List[str]:
+        """List all distinct chat_id namespaces currently stored in Neo4j."""
+        results = self._run(
+            "MATCH (n) WHERE n.chat_id IS NOT NULL RETURN DISTINCT n.chat_id AS chat_id"
+        )
+        return [str(r["chat_id"]) for r in results if r.get("chat_id")]
+
     # ── Health check ──────────────────────────────────────────────────────────
     def health_check(self) -> bool:
         try:

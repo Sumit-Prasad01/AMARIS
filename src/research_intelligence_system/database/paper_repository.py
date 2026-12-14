@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import List, Optional, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.research_intelligence_system.database.models import (
@@ -26,6 +26,16 @@ async def get_paper_analyses(
     return list(result.scalars().all())
 
 
+async def get_paper_by_hash(
+    db: AsyncSession, chat_id: str, file_hash: str
+) -> Optional[PaperAnalysis]:
+    """Find an existing PaperAnalysis in the same chat with the same MD5 hash."""
+    return await db.scalar(
+        select(PaperAnalysis).where(
+            PaperAnalysis.chat_id == uuid.UUID(chat_id),
+            PaperAnalysis.file_hash == file_hash,
+        )
+    )
 async def get_paper_analysis(
     db: AsyncSession, paper_id: str
 ) -> Optional[PaperAnalysis]:
@@ -94,19 +104,32 @@ async def save_critic_output(
 async def save_triples(
     db: AsyncSession, paper_id: str, chat_id: str, triples: list
 ) -> None:
-    """Save triples to PaperAnalysis JSON + KnowledgeTriple rows."""
-    # update JSON column
-    await update_paper_analysis(db, paper_id, triples=triples)
+    """Idempotently save filtered+rejected triples to KnowledgeTriple and supported triples to PaperAnalysis.triples."""
+    pid = uuid.UUID(paper_id)
+    cid = uuid.UUID(chat_id)
 
-    # save individual rows for querying
+    supported_triples = [t for t in triples if t.get("is_supported", True)]
+
+    await db.execute(
+        delete(KnowledgeTriple).where(KnowledgeTriple.paper_id == pid)
+    )
+    await db.execute(
+        update(PaperAnalysis)
+        .where(PaperAnalysis.id == pid)
+        .values(triples=supported_triples)
+    )
+
     for t in triples:
         triple = KnowledgeTriple(
-            paper_id=uuid.UUID(paper_id),
-            chat_id=uuid.UUID(chat_id),
+            paper_id=pid,
+            chat_id=cid,
             subject=t.get("subject", ""),
             relation=t.get("relation", ""),
             object=t.get("object", ""),
             confidence=t.get("confidence", 1.0),
+            faithfulness_score=t.get("faithfulness_score"),
+            is_supported=t.get("is_supported", True),
+            rejected_reason=t.get("rejected_reason"),
         )
         db.add(triple)
     await db.commit()
@@ -137,12 +160,12 @@ async def save_gaps(
 
 # ── KnowledgeTriple ───────────────────────────────────────────────────────────
 async def get_triples_for_chat(
-    db: AsyncSession, chat_id: str
+    db: AsyncSession, chat_id: str, supported_only: bool = True
 ) -> List[KnowledgeTriple]:
-    result = await db.execute(
-        select(KnowledgeTriple)
-        .where(KnowledgeTriple.chat_id == uuid.UUID(chat_id))
-    )
+    stmt = select(KnowledgeTriple).where(KnowledgeTriple.chat_id == uuid.UUID(chat_id))
+    if supported_only:
+        stmt = stmt.where(KnowledgeTriple.is_supported.is_(True))
+    result = await db.execute(stmt)
     return list(result.scalars().all())
 
 

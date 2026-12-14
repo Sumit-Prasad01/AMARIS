@@ -75,7 +75,6 @@ from src.research_intelligence_system.database.paper_repository import (
     save_summaries,
     save_triples,
     set_analysis_status,
-    update_paper_analysis,
 )
 from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
 from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker import (
@@ -110,14 +109,14 @@ class OrchestratorState(TypedDict):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-async def _fetch_sections(chat_id: str) -> Dict[str, str]:
-    """Fetch paper chunks from Qdrant and group by section."""
+async def _fetch_sections(chat_id: str, paper_id: str) -> Dict[str, str]:
+    """Fetch chunks for a single paper from Qdrant and group by section."""
     results, _ = _store.client.scroll(
         collection_name=COLLECTION_NAME,
-        scroll_filter=Filter(must=[FieldCondition(
-            key="metadata.chat_id",
-            match=MatchValue(value=chat_id),
-        )]),
+        scroll_filter=Filter(must=[
+            FieldCondition(key="metadata.chat_id", match=MatchValue(value=chat_id)),
+            FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id))),
+        ]),
         limit=_QDRANT_LIMIT,
         with_payload=True,
         with_vectors=False,
@@ -190,9 +189,11 @@ async def _run_single_paper(
         if not paper:
             raise ValueError(f"PaperAnalysis not found: {paper_id}")
 
-        sections_text = await _fetch_sections(chat_id)
+        sections_text = await _fetch_sections(chat_id, paper_id)
         if not sections_text:
-            raise ValueError(f"No sections found in Qdrant for chat_id={chat_id}")
+            raise ValueError(
+                f"No sections found in Qdrant for chat_id={chat_id} paper_id={paper_id}"
+            )
 
         chunks = list(sections_text.values())
 
@@ -285,32 +286,32 @@ async def _run_single_paper(
             logger.warning(f"[ORCHESTRATOR] triple extraction failed (non-fatal): {e}")
             triples = []
 
-        # Save initial triples (rows in KnowledgeTriple table)
-        if triples:
-            await save_triples(db, paper_id, chat_id, triples)
         logger.info(f"[ORCHESTRATOR] triples done ({time.monotonic()-t:.1f}s) "
                     f"count={len(triples)}")
 
-        # ── Stage 6b: Triple Faithfulness Filter ─────────────────────────────
-        # Cross-encoder only — no LLM, no throttling.
-        # After filtering, only UPDATE the JSON column — do NOT re-insert rows
-        # (that would create duplicates in the KnowledgeTriple table).
+        # ── Stage 6b: Triple Faithfulness Filter + Persistence ────────────────
+        # Filter BEFORE persisting so KnowledgeTriple (is_supported=True/False)
+        # and PaperAnalysis.triples (supported only) stay consistent.
         logger.info(f"[ORCHESTRATOR] triple faithfulness filter paper_id={paper_id}")
         t = time.monotonic()
+        all_triples = []
         if triples:
             try:
                 triple_result = await filter_triples_by_faithfulness(triples, chunks)
                 triples       = triple_result["filtered_triples"]
+                all_triples   = triple_result.get("all_triples", triples)
                 logger.info(
                     f"[TRIPLE FILTER] kept={triple_result['kept_count']} "
                     f"removed={triple_result['removed_count']} "
-                    f"faithfulness={triple_result.get('faithfulness_score',1.0):.2f} "
+                    f"faithfulness={triple_result.get('faithfulness_rate', 1.0):.2f} "
                     f"({time.monotonic()-t:.1f}s)"
                 )
-                # Update only the JSON column — rows already saved in Stage 6
-                await update_paper_analysis(db, paper_id, triples=triples)
             except Exception as e:
                 logger.warning(f"[ORCHESTRATOR] triple filter failed (non-fatal): {e}")
+                all_triples = [{**tr, "is_supported": True} for tr in triples]
+                triples     = all_triples
+
+        await save_triples(db, paper_id, chat_id, all_triples)
 
         # ── Stage 7: Knowledge Graph Construction ────────────────────────────
         logger.info(f"[ORCHESTRATOR] building graph paper_id={paper_id}")

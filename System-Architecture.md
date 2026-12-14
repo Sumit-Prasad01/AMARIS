@@ -105,19 +105,19 @@ sequenceDiagram
   participant Q as Qdrant
   participant DB as PostgreSQL
   UI->>API: POST /chats/{id}/upload (PDF)
-  API->>API: validate owner, extension, <= 50 MB
+  API->>API: validate owner, extension, %PDF- magic bytes, <= 50 MB, hash dedupe
+  API->>DB: create pending PaperAnalysis + update title
   API->>Disk: UUID-prefixed file write
   API->>API: create background _run_ingest task
   API-->>UI: status=processing
-  API->>Parser: PyPDFLoader, cleaning, section tagging, chunking
+  API->>Parser: PyPDFLoader, cleaning, section tagging, chunking (with paper_id & page)
   Parser->>Q: embed batches of 64 and upsert
-  API->>DB: create pending PaperAnalysis + update title
   UI->>API: GET /chats/{id}/status until ready/failed
 ```
 
-`pdf_parser.py` loads pages through a four-worker executor, removes the reference/bibliography tail, strips non-ASCII characters, normalizes whitespace, rejects pages shorter than 30 characters, and applies header-based heuristic section labels. It invokes `ParsingAgent` before `RecursiveCharacterTextSplitter` creates 1,000-character chunks with 200-character overlap. Chunks under 50 characters are discarded; retained chunks include `chat_id`, section, and character count metadata.
+`pdf_parser.py` loads pages through a four-worker executor, removes the reference/bibliography tail, strips non-ASCII characters, normalizes whitespace, rejects pages shorter than 30 characters, and applies header-based heuristic section labels. It invokes `ParsingAgent` before `RecursiveCharacterTextSplitter` creates 1,000-character chunks with 200-character overlap. Chunks under 50 characters are discarded; retained chunks include `chat_id`, `paper_id`, `page`, `source_filename`, `section`, and `char_count` metadata.
 
-`FastGPUEmbeddings` runs `sentence-transformers/all-MiniLM-L6-v2` on CUDA when available, otherwise CPU, and stores normalized 384-dimensional vectors in the Qdrant `research_papers` collection. Ingestion creates a `PaperAnalysis` row with MD5 file hash and `pending` status; it does not currently deduplicate against the hash.
+`FastGPUEmbeddings` runs `sentence-transformers/all-MiniLM-L6-v2` on CUDA when available, otherwise CPU, and stores normalized 384-dimensional vectors in the Qdrant `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`. Ingestion creates the `PaperAnalysis` row with MD5 file hash and `pending` status before vector insertion, and rejects duplicate uploads in the same chat (`409 Conflict`).
 
 ## 6. Analysis orchestration
 
@@ -152,7 +152,7 @@ flowchart TD
 | `CriticAgent` | Scores and may refine the summary through a LangGraph loop. | Refined summary, quality score, missing entities, validation. |
 | `hallucination_detector` | BGE cross-encoder scores summary sentences against up to 10 chunks. | Hallucination/faithfulness rate and unsupported sentences. |
 | `TripleExtractor` | Cleans math noise, asks Groq for up to 25 typed triples, validates and deduplicates. | Triples with confidence. |
-| Triple filter | Cross-encoder checks `subject relation object` claims against source chunks. | Filtered triple JSON with faithfulness scores. |
+| Triple filter | Cross-encoder checks `subject relation object` claims against source chunks before persistence. | `knowledge_triples` (`is_supported` + `rejected_reason`) and `PaperAnalysis.triples` (supported only). |
 | `GraphBuilder` | Writes paper/entity nodes, entity-to-paper edges, and triple edges. | Chat-scoped Neo4j graph. |
 | `ArxivService` | Builds an entity/title query and returns related arXiv records. | `similar_papers`. |
 | `GapDetectionAgent` | Uses graph-derived missing relations plus LLM interpretation. | Missing edges, gap records, directions, novelty. |
@@ -238,9 +238,9 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 | `POST/GET /chats` | Bearer | Creates/lists owned chats. |
 | `GET/PATCH/DELETE /chats/{id}` variants | Bearer | History, rename, deletion routes validate chat owner. |
 | `POST /chats/{id}/upload` | Bearer | Queues a single multipart PDF ingestion. |
-| `GET /chats/{id}/status` | Bearer parameter unused | In-memory ingestion state. |
+| `GET /chats/{id}/status` | Bearer + owner check | In-memory ingestion state. |
 | `POST /chats/{id}/analyze` | Bearer | Queues full analysis. |
-| `GET /chats/{id}/analysis-status` | Bearer parameter unused | In-memory analysis state. |
+| `GET /chats/{id}/analysis-status` | Bearer + owner check | In-memory analysis state. |
 | `GET /chats/{id}/analysis` | Bearer | Consolidated persisted analysis. |
 | `POST /chats/{id}/message` | Bearer | Complete QA JSON response. |
 | `POST /chats/{id}/stream` | Bearer | `text/event-stream`, events end in `[DONE]`. |
@@ -264,12 +264,9 @@ For production, replace Compose credentials and volumes with managed or hardened
 ## 12. Operational constraints and technical debt
 
 1. Background jobs and their status dictionaries are process-local. Restarts lose state, and multi-worker/multi-instance API deployments cannot reliably report job status.
-2. Upload accepts PDFs sequentially from the UI, while the router accumulates pending paths and schedules ingestion tasks. The current behavior should be refactored to a durable job queue before concurrent multi-user deployment.
-3. The orchestrator's section fetch is scoped by chat, not `paper_id`; multiple papers in a chat can contaminate each per-paper analysis context.
-4. Triple database rows are inserted before faithfulness filtering. The `PaperAnalysis.triples` JSON is updated after filtering, leaving potential divergence from `knowledge_triples` rows.
-5. Graph cleanup is not called by `delete_chat_session`; Qdrant, Redis, PDFs, and caches are cleared, but Neo4j graph cleanup would require `GraphBuilder.delete_chat_graph()` to be invoked.
-6. Qdrant and Neo4j connectivity are not included in `/health`, despite being required for important runtime paths.
-7. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
+2. Upload accepts PDFs sequentially from the UI and schedules per-upload background tasks. The current in-memory status tracking should be refactored to a durable job queue (Phase 5) before concurrent multi-user deployment.
+3. Qdrant and Neo4j connectivity are not included in `/health`, despite being required for important runtime paths.
+4. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
 
 ## 13. Supporting and non-runtime modules
 

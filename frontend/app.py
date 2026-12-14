@@ -155,10 +155,23 @@ def _switch_chat(cid: str) -> None:
 
 
 # ── Upload & analysis ─────────────────────────────────────────────────────────
-def _upload(cid: str, file) -> bool:
-    r = _api("post", f"/chats/{cid}/upload",
-             files={"file": (file.name, file.getvalue(), "application/pdf")})
-    return r is not None and r.status_code == 200
+def _upload(cid: str, file) -> tuple[str, str]:
+    r = _api(
+        "post",
+        f"/chats/{cid}/upload",
+        files={"file": (file.name, file.getvalue(), "application/pdf")},
+    )
+    if r is None:
+        return "error", "Connection failed."
+    if r.status_code == 200:
+        return "ok", ""
+    try:
+        detail = r.json().get("detail", r.text)
+    except Exception:
+        detail = r.text
+    if r.status_code == 409:
+        return "duplicate", detail
+    return "error", detail
 
 
 def _poll_ingest(cid: str) -> str:
@@ -326,9 +339,13 @@ with st.expander("📎 Upload PDF(s)", expanded=not chat["ready"]):
     if files and st.button("Upload & Process", type="primary"):
         for f in files:
             with st.spinner(f"Uploading {f.name} …"):
-                ok = _upload(cid, f)
-            if not ok:
-                st.error(f"Upload failed: {f.name}")
+                outcome, detail = _upload(cid, f)
+            if outcome == "duplicate":
+                chat["ready"] = True
+                st.info(f"ℹ️ {f.name} is already uploaded in this chat.")
+                continue
+            if outcome != "ok":
+                st.error(f"Upload failed ({f.name}): {detail}")
                 continue
             status = _poll_ingest(cid)
             if status == "ready":

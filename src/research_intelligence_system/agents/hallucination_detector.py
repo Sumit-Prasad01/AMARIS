@@ -16,7 +16,7 @@ import asyncio
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Tuple
 
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -211,15 +211,27 @@ def _filter_triples_sync(
     """Filter knowledge graph triples by faithfulness score."""
     model = _get_model()
     if model is None or not triples or not chunks:
+        passthru = [
+            {
+                **t,
+                "faithfulness_score": t.get("faithfulness_score"),
+                "is_supported": True,
+                "rejected_reason": None,
+            }
+            for t in triples
+        ]
         return {
-            "filtered_triples":  triples,
+            "filtered_triples":  passthru,
+            "rejected_triples":  [],
+            "all_triples":       passthru,
             "removed_count":     0,
-            "kept_count":        len(triples),
+            "kept_count":        len(passthru),
             "faithfulness_rate": 1.0,
         }
 
-    kept    = []
-    removed = []
+    kept        = []
+    removed     = []
+    all_triples = []
 
     for triple in triples:
         subject  = triple.get("subject",  "")
@@ -230,12 +242,27 @@ def _filter_triples_sync(
         score, _ = _score_text_against_chunks(
             claim, chunks, model, _TRIPLE_THRESHOLD
         )
+        rounded = round(float(score), 4)
 
         if score > _TRIPLE_THRESHOLD:
-            triple["faithfulness_score"] = round(float(score), 4)
-            kept.append(triple)
+            item = {
+                **triple,
+                "faithfulness_score": rounded,
+                "is_supported":       True,
+                "rejected_reason":    None,
+            }
+            kept.append(item)
+            all_triples.append(item)
         else:
-            removed.append(triple)
+            reason = f"faithfulness_score {rounded} <= threshold {_TRIPLE_THRESHOLD}"
+            item = {
+                **triple,
+                "faithfulness_score": rounded,
+                "is_supported":       False,
+                "rejected_reason":    reason,
+            }
+            removed.append(item)
+            all_triples.append(item)
             logger.debug(f"[TRIPLE FILTER] removed '{claim}' score={score:.3f}")
 
     total             = len(triples)
@@ -249,6 +276,8 @@ def _filter_triples_sync(
 
     return {
         "filtered_triples":  kept,
+        "rejected_triples":  removed,
+        "all_triples":       all_triples,
         "removed_count":     len(removed),
         "kept_count":        len(kept),
         "faithfulness_rate": round(faithfulness_rate, 4),
@@ -320,10 +349,21 @@ async def filter_triples_by_faithfulness(
 ) -> Dict:
     """Async — filter knowledge graph triples by source faithfulness."""
     if not triples or not chunks:
+        passthru = [
+            {
+                **t,
+                "faithfulness_score": t.get("faithfulness_score"),
+                "is_supported": True,
+                "rejected_reason": None,
+            }
+            for t in triples
+        ]
         return {
-            "filtered_triples":  triples,
+            "filtered_triples":  passthru,
+            "rejected_triples":  [],
+            "all_triples":       passthru,
             "removed_count":     0,
-            "kept_count":        len(triples),
+            "kept_count":        len(passthru),
             "faithfulness_rate": 1.0,
         }
     loop = asyncio.get_running_loop()

@@ -140,6 +140,7 @@ class PaperAnalysis(Base):
     __table_args__ = (
         Index("ix_paper_chat", "chat_id"),
         Index("ix_paper_hash", "file_hash"),
+        Index("uq_paper_chat_hash", "chat_id", "file_hash", unique=True),
     )
 
 
@@ -157,8 +158,11 @@ class KnowledgeTriple(Base):
     subject    = Column(String(500), nullable=False)
     relation   = Column(String(200), nullable=False)
     object     = Column(String(500), nullable=False)
-    confidence = Column(Float, default=1.0)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    confidence         = Column(Float, default=1.0)
+    faithfulness_score = Column(Float, nullable=True)
+    is_supported       = Column(Boolean, nullable=True)
+    rejected_reason    = Column(Text, nullable=True)
+    created_at         = Column(DateTime(timezone=True), server_default=func.now())
 
     paper = relationship("PaperAnalysis", back_populates="triples_rel")
 

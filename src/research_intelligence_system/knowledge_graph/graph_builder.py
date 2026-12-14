@@ -99,3 +99,12 @@ class GraphBuilder:
             self.neo4j.delete_chat_graph,
             chat_id,
         )
+
+    async def delete_paper_graph(self, paper_id: str) -> None:
+        """Delete graph data for a single paper."""
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(
+            _POOL,
+            self.neo4j.delete_paper_graph,
+            paper_id,
+        )

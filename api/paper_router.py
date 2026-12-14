@@ -6,15 +6,18 @@ POST /chats/{chat_id}/analyze
 GET  /chats/{chat_id}/analysis-status
 GET  /chats/{chat_id}/analysis
 """
+
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import uuid
 from typing import Dict, List, Optional
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_current_user
@@ -22,30 +25,36 @@ from src.research_intelligence_system.constants import BASE_DIR, MAX_MB
 from src.research_intelligence_system.database.chat_repository import get_chat
 from src.research_intelligence_system.database.database import get_db
 from src.research_intelligence_system.database.paper_repository import (
-    get_comparison, get_literature_review, get_paper_analyses,
+    get_comparison,
+    get_literature_review,
+    get_paper_analyses,
+    get_paper_by_hash,
 )
-from src.research_intelligence_system.pipeline.paper_processing_pipeline import (
-    ingest_multiple,
-)
+from src.research_intelligence_system.pipeline.paper_processing_pipeline import ingest_pdf
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["papers"])
 
 # ── In-memory status stores ───────────────────────────────────────────────────
-# These are intentionally module-level so they persist across requests
-_ingest_status:   Dict[str, Dict] = {}
+# Replaced by durable jobs in Phase 5; kept process-local until then.
+_ingest_status: Dict[str, Dict] = {}
 _analysis_status: Dict[str, Dict] = {}
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-def _set_ingest(chat_id: str, status: str, paper_ids: List[str] = [],
-                error: Optional[str] = None, pending_paths: List[str] = []) -> None:
+def _set_ingest(
+    chat_id: str,
+    status: str,
+    paper_ids: Optional[List[str]] = None,
+    error: Optional[str] = None,
+    in_flight: int = 0,
+) -> None:
     _ingest_status[chat_id] = {
-        "status":        status,
-        "paper_ids":     paper_ids,
-        "error":         error,
-        "pending_paths": pending_paths,
+        "status": status,
+        "paper_ids": list(paper_ids) if paper_ids is not None else [],
+        "error": error,
+        "in_flight": in_flight,
     }
 
 
@@ -54,24 +63,52 @@ def _set_analysis(chat_id: str, status: str, error: Optional[str] = None) -> Non
 
 
 # ── Background tasks ──────────────────────────────────────────────────────────
-async def _run_ingest(chat_id: str, file_paths: List[str]) -> None:
-    """Ingest PDFs → Qdrant + create PaperAnalysis rows (status=pending)."""
+async def _run_ingest(
+    chat_id: str,
+    file_path: str,
+    source_filename: Optional[str] = None,
+) -> None:
+    """Ingest a single PDF -> PaperAnalysis (pending) -> Qdrant."""
     from src.research_intelligence_system.database.database import AsyncSessionLocal
 
-    _set_ingest(chat_id, "processing")
-    logger.info(f"[INGEST] starting chat_id={chat_id} files={len(file_paths)}")
-
+    logger.info(f"[INGEST] starting chat_id={chat_id} file={file_path}")
     try:
         async with AsyncSessionLocal() as db:
-            paper_ids = await ingest_multiple(chat_id, file_paths, db=db)
+            paper_id = await ingest_pdf(
+                chat_id,
+                file_path,
+                db=db,
+                source_filename=source_filename,
+            )
 
-        valid_ids = [pid for pid in paper_ids if pid]
-        _set_ingest(chat_id, "ready", paper_ids=valid_ids)
-        logger.info(f"[INGEST] ready chat_id={chat_id} paper_ids={valid_ids}")
+        state = _ingest_status.get(chat_id, {})
+        existing_ids = list(state.get("paper_ids", []))
+        if paper_id and paper_id not in existing_ids:
+            existing_ids.append(paper_id)
+        remaining = max(0, int(state.get("in_flight", 1)) - 1)
+        next_status = "processing" if remaining > 0 else ("ready" if existing_ids else "failed")
+        _set_ingest(
+            chat_id,
+            next_status,
+            paper_ids=existing_ids,
+            error=state.get("error"),
+            in_flight=remaining,
+        )
+        logger.info(f"[INGEST] ready chat_id={chat_id} paper_id={paper_id}")
 
     except Exception as e:
         logger.error(f"[INGEST] failed: {e}", exc_info=True)
-        _set_ingest(chat_id, "failed", error=str(e))
+        state = _ingest_status.get(chat_id, {})
+        existing_ids = list(state.get("paper_ids", []))
+        remaining = max(0, int(state.get("in_flight", 1)) - 1)
+        next_status = "processing" if remaining > 0 else "failed"
+        _set_ingest(
+            chat_id,
+            next_status,
+            paper_ids=existing_ids,
+            error=str(e),
+            in_flight=remaining,
+        )
 
 
 async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None:
@@ -86,9 +123,9 @@ async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None
         async with AsyncSessionLocal() as db:
             orchestrator = OrchestratorAgent(llm_id=llm_id)
             await orchestrator.run_full_analysis(
-                chat_id   = chat_id,
-                paper_ids = paper_ids,
-                db        = db,
+                chat_id=chat_id,
+                paper_ids=paper_ids,
+                db=db,
             )
         _set_analysis(chat_id, "complete")
         logger.info(f"[ANALYSIS] complete chat_id={chat_id}")
@@ -102,24 +139,41 @@ async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None
 @router.post("/{chat_id}/upload")
 async def upload_pdf(
     chat_id: str,
-    file:    UploadFile = File(...),
-    user:    dict = Depends(get_current_user),
-    db:      AsyncSession = Depends(get_db),
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
-    if not file.filename.lower().endswith(".pdf"):
+
+    orig_name = os.path.basename(file.filename or "document.pdf")
+    if not orig_name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files accepted.")
 
     content = await file.read()
     if len(content) > MAX_MB * 1024 * 1024:
         raise HTTPException(413, f"File exceeds {MAX_MB} MB.")
+    if not content.startswith(b"%PDF-"):
+        raise HTTPException(400, "Invalid PDF file (missing %PDF- magic bytes).")
+
+    file_hash = hashlib.md5(content).hexdigest()
+    existing_paper = await get_paper_by_hash(db, chat_id, file_hash)
+    if existing_paper:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": "This PDF has already been uploaded to this chat.",
+                "duplicate": True,
+                "paper_id": str(existing_paper.id),
+                "filename": existing_paper.filename,
+            },
+        )
 
     # save to disk
-    chat_dir  = os.path.join(BASE_DIR, chat_id)
+    chat_dir = os.path.join(BASE_DIR, chat_id)
     os.makedirs(chat_dir, exist_ok=True)
-    safe_name = f"{uuid.uuid4().hex}_{os.path.basename(file.filename)}"
+    safe_name = f"{uuid.uuid4().hex}_{orig_name}"
     file_path = os.path.join(chat_dir, safe_name)
 
     async with aiofiles.open(file_path, "wb") as f:
@@ -127,63 +181,74 @@ async def upload_pdf(
 
     logger.info(f"[INGEST] chat_id={chat_id} path={file_path}")
 
-    # accumulate paths for multi-file uploads
-    existing = _ingest_status.get(chat_id, {}).get("pending_paths", [])
-    existing.append(file_path)
-    _set_ingest(chat_id, "queued", pending_paths=existing)
+    prev = _ingest_status.get(chat_id, {})
+    _set_ingest(
+        chat_id,
+        "processing",
+        paper_ids=prev.get("paper_ids", []),
+        error=None,
+        in_flight=int(prev.get("in_flight", 0)) + 1,
+    )
 
-    asyncio.get_event_loop().create_task(_run_ingest(chat_id, existing))
+    asyncio.get_running_loop().create_task(
+        _run_ingest(chat_id, file_path, source_filename=orig_name)
+    )
     return {"status": "processing", "filename": safe_name}
 
 
 @router.get("/{chat_id}/status")
 async def ingest_status(
     chat_id: str,
-    user:    dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    return _ingest_status.get(
-        chat_id,
-        {"status": "unknown", "paper_ids": [], "error": None},
-    )
+    chat = await get_chat(db, chat_id, user["sub"])
+    if not chat:
+        raise HTTPException(404, "Chat not found.")
+    state = _ingest_status.get(chat_id)
+    if not state:
+        return {"status": "unknown", "paper_ids": [], "error": None}
+    return {
+        "status": state.get("status", "unknown"),
+        "paper_ids": state.get("paper_ids", []),
+        "error": state.get("error"),
+    }
 
 
 @router.post("/{chat_id}/analyze")
 async def trigger_analysis(
     chat_id: str,
-    user:    dict = Depends(get_current_user),
-    db:      AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Trigger full multi-agent analysis. Called when user clicks 'Run Analysis'."""
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
 
-    # get paper_ids from ingest status or Postgres fallback
-    status    = _ingest_status.get(chat_id, {})
-    paper_ids = status.get("paper_ids", [])
+    status = _ingest_status.get(chat_id, {})
+    if status.get("in_flight", 0) > 0 or status.get("status") == "processing":
+        raise HTTPException(400, "PDF still processing — please wait.")
 
-    if not paper_ids:
-        analyses  = await get_paper_analyses(db, chat_id)
-        paper_ids = [str(a.id) for a in analyses]
+    analyses = await get_paper_analyses(db, chat_id)
+    paper_ids = [str(a.id) for a in analyses] or status.get("paper_ids", [])
 
     if not paper_ids:
         raise HTTPException(400, "No papers found. Upload a PDF first.")
 
-    if status.get("status") not in ("ready", "complete", ""):
-        if status.get("status") == "processing":
-            raise HTTPException(400, "PDF still processing — please wait.")
-
-    asyncio.get_event_loop().create_task(
-        _run_analysis(chat_id, paper_ids, chat.llm_id)
-    )
+    asyncio.get_running_loop().create_task(_run_analysis(chat_id, paper_ids, chat.llm_id))
     return {"status": "running", "paper_count": len(paper_ids)}
 
 
 @router.get("/{chat_id}/analysis-status")
 async def analysis_status(
     chat_id: str,
-    user:    dict = Depends(get_current_user),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
+    chat = await get_chat(db, chat_id, user["sub"])
+    if not chat:
+        raise HTTPException(404, "Chat not found.")
     return _analysis_status.get(
         chat_id,
         {"status": "not_started", "error": None},
@@ -193,8 +258,8 @@ async def analysis_status(
 @router.get("/{chat_id}/analysis")
 async def get_analysis(
     chat_id: str,
-    user:    dict = Depends(get_current_user),
-    db:      AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     """Return all agent outputs for this chat."""
     chat = await get_chat(db, chat_id, user["sub"])
@@ -210,19 +275,19 @@ async def get_analysis(
 
     paper_list = [
         {
-            "paper_id":               str(a.id),
-            "filename":               a.filename,
-            "status":                 a.analysis_status,
-            "entities":               a.entities,
-            "summaries":              a.summaries,
-            "refined_summary":        a.refined_summary,
-            "quality_score":          a.quality_score,
-            "research_gaps":          a.research_gaps,
-            "future_directions":      a.future_directions,
-            "triples":                a.triples,
-            "similar_papers":         a.similar_papers,
-            "hallucination_score":    a.hallucination_score,
-            "faithfulness_score":     a.faithfulness_score,
+            "paper_id": str(a.id),
+            "filename": a.filename,
+            "status": a.analysis_status,
+            "entities": a.entities,
+            "summaries": a.summaries,
+            "refined_summary": a.refined_summary,
+            "quality_score": a.quality_score,
+            "research_gaps": a.research_gaps,
+            "future_directions": a.future_directions,
+            "triples": a.triples,
+            "similar_papers": a.similar_papers,
+            "hallucination_score": a.hallucination_score,
+            "faithfulness_score": a.faithfulness_score,
             "hallucinated_sentences": a.hallucinated_sentences,
         }
         for a in analyses
@@ -231,23 +296,29 @@ async def get_analysis(
     return {
         "papers": paper_list,
         "comparison": {
-            "comparison_table": comparison.comparison_table  if comparison else {},
-            "ranking":          comparison.ranking           if comparison else [],
-            "evolution_trends": comparison.evolution_trends  if comparison else "",
-            "positioning":      comparison.positioning       if comparison else "",
-            "web_papers_used":  comparison.web_papers_used   if comparison else [],
-            "comparison_type":  comparison.comparison_type   if comparison else "",
-        } if comparison else {},
+            "comparison_table": comparison.comparison_table if comparison else {},
+            "ranking": comparison.ranking if comparison else [],
+            "evolution_trends": comparison.evolution_trends if comparison else "",
+            "positioning": comparison.positioning if comparison else "",
+            "web_papers_used": comparison.web_papers_used if comparison else [],
+            "comparison_type": comparison.comparison_type if comparison else "",
+        }
+        if comparison
+        else {},
         "literature_review": {
-            "themes":                lit_review.themes                if lit_review else [],
-            "review_text":           lit_review.review_text           if lit_review else "",
+            "themes": lit_review.themes if lit_review else [],
+            "review_text": lit_review.review_text if lit_review else "",
             "research_gaps_summary": lit_review.research_gaps_summary if lit_review else "",
-            "future_directions":     lit_review.future_directions     if lit_review else "",
-            "overall_quality":       lit_review.overall_quality       if lit_review else 0.0,
-        } if lit_review else {},
+            "future_directions": lit_review.future_directions if lit_review else "",
+            "overall_quality": lit_review.overall_quality if lit_review else 0.0,
+        }
+        if lit_review
+        else {},
         "cross_paper_gaps": {
-            "gaps":          lit_review.cross_paper_gaps    if lit_review else [],
+            "gaps": lit_review.cross_paper_gaps if lit_review else [],
             "field_insight": lit_review.field_level_insight if lit_review else "",
             "novelty_score": lit_review.cross_paper_novelty if lit_review else 0.0,
-        } if lit_review else {},
+        }
+        if lit_review
+        else {},
     }

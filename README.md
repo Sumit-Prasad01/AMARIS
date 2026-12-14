@@ -81,7 +81,7 @@ flowchart LR
 | `src/research_intelligence_system/scripts/` | Corpus collection and chronological-ingestion utilities. |
 | `src/research_intelligence_system/inference/` | Standalone/fine-tuning inference helpers; not the primary web runtime. |
 | `research/` | Experiment and ablation notebooks. |
-| `scripts/` | End-to-end verification utilities such as `scripts/smoke_test.py`. |
+| `scripts/` | Verification and maintenance utilities (`smoke_test.py`, `backfill_paper_id.py`, `find_orphans.py`). |
 | `tests/fixtures/` | Small sample fixtures (such as `sample_paper.pdf`) for smoke checks. |
 | `archive/` | Legacy/scaffolding files (`app.py`, `main.py`, `template.py`); not part of the active runtime. |
 | `go-through.js` | A `docx` generator containing project narrative; it is reference material, not a runtime component. |
@@ -154,7 +154,7 @@ When GNU `make` is available, `make up && make api` and `make ui` wrap the comma
 
 Open `http://localhost:8501`; FastAPI OpenAPI documentation is at `http://localhost:8000/docs`.
 
-The API lifespan initializes PostgreSQL tables, connects Redis, and starts embedding-model prewarming. It connects to Neo4j when graph operations are first requested. `docker-compose.yml` publishes Qdrant `6333/6334`, PostgreSQL `5432`, Redis `6379`, and Neo4j `7474/7687`.
+The API lifespan calls `init_db()` (creating any missing tables for first-run convenience), connects Redis, and starts embedding-model prewarming. For schema migrations on existing databases, run `alembic upgrade head` (for legacy `init_db()` databases without an `alembic_version` row, stamp the baseline first with `alembic stamp 415b52f4986e && alembic upgrade head`). It connects to Neo4j when graph operations are first requested. `docker-compose.yml` publishes Qdrant `6333/6334`, PostgreSQL `5432`, Redis `6379`, and Neo4j `7474/7687`.
 
 ## User workflow
 
@@ -173,7 +173,7 @@ The API lifespan initializes PostgreSQL tables, connects Redis, and starts embed
 | 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
 | 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |
 | 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores. |
-| 6 | `TripleExtractor` | Validated triples; raw rows are persisted first, while the filtered triple JSON drives downstream display/graph work. |
+| 6 | `TripleExtractor` | Validated triples; filtered via `hallucination_detector` before saving supported and rejected rows to `knowledge_triples` and supported triples to `PaperAnalysis.triples`. |
 | 7 | `GraphBuilder` | Paper/entity nodes and relationship edges, namespaced by `chat_id`. |
 | 8 | `ArxivService` | Up to five entity-driven related-paper records. |
 | 9 | `GapDetectionAgent` | Missing edges, contextual research gaps, future directions, novelty score. |
@@ -209,7 +209,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 ## Storage and retention
 
 - **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, and graph snapshots.
-- **Qdrant:** chunk embeddings in the `research_papers` collection; retrieval is filtered by `metadata.chat_id`.
+- **Qdrant:** chunk embeddings in the `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`; per-paper analysis filters by `chat_id` + `paper_id`, and QA supports optional `paper_ids` filtering.
 - **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
 - **Redis:** last 10 chat messages for 24 hours, one-day session records, and JWT blocklist entries whose TTL equals the remaining token lifetime.
 - **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/`.
@@ -219,7 +219,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 - Passwords are bcrypt hashes; access tokens are HS256 JWTs with a one-day TTL.
 - The server checks chat ownership before chat, upload, analysis, and message operations.
-- Uploaded files must have a `.pdf` extension and be at most 50 MB. Names are prefixed with a generated UUID before writing to disk.
+- Uploaded files must have a `.pdf` extension, `%PDF-` magic bytes, and be at most 50 MB. Duplicate uploads (matching MD5 hash in the same chat) are rejected with HTTP `409`. Names are prefixed with a generated UUID before writing to disk.
 - Use distinct long random secrets and non-default database credentials outside local development. The compose defaults and any local `.env` values are not production-safe.
 
 ## Known limitations
@@ -227,8 +227,6 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI and Streamlit locally in `.venv` against containerized backing services.
 - Ingestion and analysis statuses are module-level dictionaries. They are lost on API restart and are not shared across multiple API workers.
 - The health endpoint currently checks PostgreSQL and Redis only, not Qdrant, Neo4j, Groq, or Tavily.
-- The orchestration section fetches Qdrant chunks by `chat_id`, not individual paper id. In a multi-PDF chat, per-paper analysis can therefore receive the chat's combined chunk set.
-- Triple rows are saved before the in-memory triple faithfulness filter; the JSON triple field is updated with filtered results, while existing `KnowledgeTriple` rows are not deleted.
 - There are no automated unit/integration tests or CI checks beyond `scripts/smoke_test.py` and the placeholder `.github/workflows/.gitkeep` in this repository.
 
 ## Documentation and research utilities

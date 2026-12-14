@@ -15,13 +15,9 @@ from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance, FieldCondition, Filter,
-    MatchValue, PayloadSchemaType, VectorParams,
+    MatchAny, MatchValue, PayloadSchemaType, PointStruct, VectorParams,
 )
 from sentence_transformers import SentenceTransformer
-from qdrant_client.models import (
-    Distance, FieldCondition, Filter,
-    MatchValue, PayloadSchemaType, VectorParams, PointStruct 
-)
 import uuid 
 
 from src.research_intelligence_system.config.settings import settings
@@ -45,8 +41,14 @@ _cache_lock   = threading.Lock()
 
 
 # ── Search cache ──────────────────────────────────────────────────────────────
-def _cache_key(query: str, k: int, chat_id: Optional[str]) -> str:
-    return hashlib.md5(f"{query}:{k}:{chat_id}".encode()).hexdigest()
+def _cache_key(
+    query: str,
+    k: int,
+    chat_id: Optional[str],
+    paper_ids: Optional[List[str]] = None,
+) -> str:
+    pids = ",".join(sorted(paper_ids)) if paper_ids else ""
+    return hashlib.md5(f"{query}:{k}:{chat_id}:{pids}".encode()).hexdigest()
 
 def _get_cached(key: str) -> Optional[list]:
     with _cache_lock:
@@ -101,9 +103,25 @@ class FastGPUEmbeddings(Embeddings):
 
 
 # ── Qdrant filter ─────────────────────────────────────────────────────────────
-def _chat_filter(chat_id: str) -> Filter:
+def _chat_filter(
+    chat_id: Optional[str] = None,
+    paper_ids: Optional[List[str]] = None,
+) -> Optional[Filter]:
+    conditions = []
+    if chat_id:
+        conditions.append(FieldCondition(
+            key="metadata.chat_id", match=MatchValue(value=chat_id)
+        ))
+    if paper_ids:
+        conditions.append(FieldCondition(
+            key="metadata.paper_id", match=MatchAny(any=[str(p) for p in paper_ids])
+        ))
+    return Filter(must=conditions) if conditions else None
+
+
+def _paper_filter(paper_id: str) -> Filter:
     return Filter(must=[FieldCondition(
-        key="metadata.chat_id", match=MatchValue(value=chat_id)
+        key="metadata.paper_id", match=MatchValue(value=str(paper_id))
     )])
 
 
@@ -178,25 +196,29 @@ class VectorStoreManager:
                 collection_name=COLLECTION_NAME,
                 vectors_config=VectorParams(size=VECTOR_DIM, distance=Distance.COSINE),
             )
-        try:
-            self._client.create_payload_index(
-                collection_name=COLLECTION_NAME,
-                field_name="metadata.chat_id",
-                field_schema=PayloadSchemaType.KEYWORD,
-            )
-        except Exception:
-            pass
+        for field_name in ("metadata.chat_id", "metadata.paper_id"):
+            try:
+                self._client.create_payload_index(
+                    collection_name=COLLECTION_NAME,
+                    field_name=field_name,
+                    field_schema=PayloadSchemaType.KEYWORD,
+                )
+            except Exception as e:
+                logger.debug(f"[VS] payload index {field_name}: {e}")
 
     def reload(self):
         with self._lock: self._db = None
         invalidate_search_cache()
 
-    def add(self, chunks: List[Document], chat_id: str):
+    def add(self, chunks: List[Document], chat_id: str, paper_id: Optional[str] = None):
         if not chunks:
             raise CustomException("No chunks provided.")
 
         for c in chunks:
-            c.metadata = {**(c.metadata or {}), "chat_id": chat_id}
+            extra = {"chat_id": chat_id}
+            if paper_id is not None:
+                extra["paper_id"] = str(paper_id)
+            c.metadata = {**(c.metadata or {}), **extra}
 
         texts     = [c.page_content for c in chunks]
         metadatas = [c.metadata for c in chunks]
@@ -233,22 +255,34 @@ class VectorStoreManager:
         invalidate_search_cache(chat_id)
         logger.info(f"Deleted vectors [chat_id={chat_id}]")
 
+    def delete_by_paper(self, paper_id: str):
+        self.client.delete(
+            collection_name=COLLECTION_NAME,
+            points_selector=_paper_filter(paper_id),
+        )
+        invalidate_search_cache()
+        logger.info(f"Deleted vectors [paper_id={paper_id}]")
+
     def search(self, query: str, k: int = 5,
-               chat_id: Optional[str] = None) -> List[Document]:
-        key    = _cache_key(query, k, chat_id)
+               chat_id: Optional[str] = None,
+               paper_ids: Optional[List[str]] = None) -> List[Document]:
+        key    = _cache_key(query, k, chat_id, paper_ids)
         cached = _get_cached(key)
         if cached is not None: return cached
-        kw     = {"filter": _chat_filter(chat_id)} if chat_id else {}
+        q_filter = _chat_filter(chat_id, paper_ids)
+        kw     = {"filter": q_filter} if q_filter else {}
         result = self.db.similarity_search(query, k=k, **kw)
         _set_cache(key, result)
         return result
 
     def search_with_score(self, query: str, k: int = 5,
-                          chat_id: Optional[str] = None) -> List[Tuple[Document, float]]:
-        key    = _cache_key(query, k, chat_id) + ":score"
+                          chat_id: Optional[str] = None,
+                          paper_ids: Optional[List[str]] = None) -> List[Tuple[Document, float]]:
+        key    = _cache_key(query, k, chat_id, paper_ids) + ":score"
         cached = _get_cached(key)
         if cached is not None: return cached
-        kw     = {"filter": _chat_filter(chat_id)} if chat_id else {}
+        q_filter = _chat_filter(chat_id, paper_ids)
+        kw     = {"filter": q_filter} if q_filter else {}
         result = self.db.similarity_search_with_score(query, k=k, **kw)
         _set_cache(key, result)
         return result
@@ -274,34 +308,49 @@ def get_retriever(**kw):                                return _store.as_retriev
 def get_vector_count()           -> int:                return _store.vector_count
 def refresh_vector_store_cache() -> None:               _store.reload()
 
-def add_documents_to_vector_store(chunks: List[Document], chat_id: str) -> None:
-    try:    _store.add(chunks, chat_id)
+def add_documents_to_vector_store(
+    chunks: List[Document], chat_id: str, paper_id: Optional[str] = None
+) -> None:
+    try:    _store.add(chunks, chat_id, paper_id=paper_id)
     except Exception as e: raise CustomException("Vector store add failed", e)
 
 def delete_documents_by_chat(chat_id: str) -> None:
     try:    _store.delete(chat_id)
     except Exception as e: raise CustomException("Vector store delete failed", e)
 
+def delete_documents_by_paper(paper_id: str) -> None:
+    try:    _store.delete_by_paper(paper_id)
+    except Exception as e: raise CustomException("Vector store paper delete failed", e)
+
 def similarity_search(query: str, k: int = 5,
-                      chat_id: Optional[str] = None) -> List[Document]:
-    return _store.search(query, k=k, chat_id=chat_id)
+                      chat_id: Optional[str] = None,
+                      paper_ids: Optional[List[str]] = None) -> List[Document]:
+    return _store.search(query, k=k, chat_id=chat_id, paper_ids=paper_ids)
 
 def similarity_search_with_score(query: str, k: int = 5,
-                                  chat_id: Optional[str] = None) -> List[Tuple[Document, float]]:
-    return _store.search_with_score(query, k=k, chat_id=chat_id)
+                                  chat_id: Optional[str] = None,
+                                  paper_ids: Optional[List[str]] = None) -> List[Tuple[Document, float]]:
+    return _store.search_with_score(query, k=k, chat_id=chat_id, paper_ids=paper_ids)
 
 
 # ── Public async API ──────────────────────────────────────────────────────────
-async def async_add_documents(chunks: List[Document], chat_id: str) -> None:
-    await _offload(_store.add, chunks, chat_id)
+async def async_add_documents(
+    chunks: List[Document], chat_id: str, paper_id: Optional[str] = None
+) -> None:
+    await _offload(_store.add, chunks, chat_id, paper_id)
 
 async def async_delete_by_chat(chat_id: str) -> None:
     await _offload(_store.delete, chat_id)
 
+async def async_delete_by_paper(paper_id: str) -> None:
+    await _offload(_store.delete_by_paper, paper_id)
+
 async def async_search(query: str, k: int = 5,
-                       chat_id: Optional[str] = None) -> List[Document]:
-    return await _offload(_store.search, query, k, chat_id)
+                       chat_id: Optional[str] = None,
+                       paper_ids: Optional[List[str]] = None) -> List[Document]:
+    return await _offload(_store.search, query, k, chat_id, paper_ids)
 
 async def async_search_with_score(query: str, k: int = 5,
-                                   chat_id: Optional[str] = None) -> List[Tuple[Document, float]]:
-    return await _offload(_store.search_with_score, query, k, chat_id)
+                                   chat_id: Optional[str] = None,
+                                   paper_ids: Optional[List[str]] = None) -> List[Tuple[Document, float]]:
+    return await _offload(_store.search_with_score, query, k, chat_id, paper_ids)

@@ -168,9 +168,10 @@ def _get_graph_context(chat_id: str, query: str) -> str:
 
 # ── Core hybrid fetch ─────────────────────────────────────────────────────────
 async def _hybrid_fetch(
-    query:   str,
-    chat_id: str,
-    section: Optional[str],
+    query:     str,
+    chat_id:   str,
+    section:   Optional[str],
+    paper_ids: Optional[List[str]] = None,
 ) -> Tuple[List[Document], str]:
     """
     Run dense + BM25 + Neo4j in parallel.
@@ -182,17 +183,27 @@ async def _hybrid_fetch(
     try:
         bm25_obj = await _get_bm25(chat_id)
 
-        dense_task = async_search_with_score(query, k=DENSE_FETCH_K, chat_id=chat_id)
+        dense_task = async_search_with_score(
+            query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids
+        )
         bm25_task  = loop.run_in_executor(_POOL, bm25_obj.invoke, query)
         graph_task = loop.run_in_executor(_POOL, _get_graph_context, chat_id, query)
 
         dense_results, bm25_results, graph_context = await asyncio.gather(
             dense_task, bm25_task, graph_task
         )
+        if paper_ids:
+            allowed = {str(p) for p in paper_ids}
+            bm25_results = [
+                d for d in bm25_results
+                if str((d.metadata or {}).get("paper_id", "")) in allowed
+            ]
 
     except CustomException:
         logger.warning("[RETRIEVER] BM25 failed — falling back to dense + graph")
-        dense_task = async_search_with_score(query, k=DENSE_FETCH_K, chat_id=chat_id)
+        dense_task = async_search_with_score(
+            query, k=DENSE_FETCH_K, chat_id=chat_id, paper_ids=paper_ids
+        )
         graph_task = loop.run_in_executor(_POOL, _get_graph_context, chat_id, query)
         dense_results, graph_context = await asyncio.gather(dense_task, graph_task)
         bm25_results = []
@@ -201,7 +212,7 @@ async def _hybrid_fetch(
         f"[RETRIEVER] dense={len(dense_results)} "
         f"bm25={len(bm25_results)} "
         f"graph_triples={len(graph_context.splitlines()) if graph_context else 0} "
-        f"section={section}"
+        f"section={section} paper_ids={paper_ids}"
     )
 
     fused = _rrf_fuse(dense_results, bm25_results)
@@ -210,14 +221,17 @@ async def _hybrid_fetch(
 
 # ── Public async API ──────────────────────────────────────────────────────────
 async def retrieve_documents_async(
-    query:   str,
-    chat_id: str,
-    top_k:   int = FINAL_TOP_K,
+    query:     str,
+    chat_id:   str,
+    top_k:     int = FINAL_TOP_K,
+    paper_ids: Optional[List[str]] = None,
 ) -> str:
-    logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id}")
+    logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
     section = _infer_section(query)
-    fused, graph_context = await _hybrid_fetch(query, chat_id, section)
+    fused, graph_context = await _hybrid_fetch(
+        query, chat_id, section, paper_ids=paper_ids
+    )
 
     if not fused and not graph_context:
         logger.warning("[RETRIEVER] no documents found")

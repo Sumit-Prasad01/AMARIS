@@ -55,7 +55,7 @@ def _poll_until(
 
 def run_smoke(
     base_url: str,
-    pdf_path: Path,
+    pdf_paths: list[Path],
     email: str,
     username: str,
     password: str,
@@ -64,8 +64,9 @@ def run_smoke(
     cleanup: bool,
 ) -> None:
     base_url = base_url.rstrip("/")
-    if not pdf_path.is_file():
-        _fail(f"Sample PDF not found: {pdf_path}")
+    for p in pdf_paths:
+        if not p.is_file():
+            _fail(f"Sample PDF not found: {p}")
 
     session = requests.Session()
     chat_id: str | None = None
@@ -110,26 +111,37 @@ def run_smoke(
             _fail(f"Create chat failed: HTTP {chat_resp.status_code} {chat_resp.text}")
         chat_id = chat_resp.json()["id"]
 
-        print(f"[4/8] Uploading {pdf_path} to chat {chat_id} ...")
-        with pdf_path.open("rb") as f:
-            up = session.post(
+        print(f"[4/8] Uploading {len(pdf_paths)} PDF(s) to chat {chat_id} ...")
+        for idx, pdf_path in enumerate(pdf_paths, 1):
+            with pdf_path.open("rb") as f:
+                up = session.post(
+                    f"{base_url}/chats/{chat_id}/upload",
+                    files={"file": (pdf_path.name, f, "application/pdf")},
+                    timeout=30,
+                )
+            if up.status_code != 200:
+                _fail(f"Upload #{idx} failed: HTTP {up.status_code} {up.text}")
+
+            print(f"[5/8] Waiting for PDF #{idx} ingestion ...")
+            _poll_until(
+                session,
+                f"{base_url}/chats/{chat_id}/status",
+                done_values={"ready"},
+                fail_values={"failed"},
+                timeout_s=min(timeout_s, 180),
+                interval_s=2.0,
+                label=f"ingest-{idx}",
+            )
+
+        # Verify duplicate upload detection returns 409
+        with pdf_paths[0].open("rb") as f:
+            dup = session.post(
                 f"{base_url}/chats/{chat_id}/upload",
-                files={"file": (pdf_path.name, f, "application/pdf")},
+                files={"file": (pdf_paths[0].name, f, "application/pdf")},
                 timeout=30,
             )
-        if up.status_code != 200:
-            _fail(f"Upload failed: HTTP {up.status_code} {up.text}")
-
-        print("[5/8] Waiting for PDF ingestion ...")
-        _poll_until(
-            session,
-            f"{base_url}/chats/{chat_id}/status",
-            done_values={"ready"},
-            fail_values={"failed"},
-            timeout_s=min(timeout_s, 180),
-            interval_s=2.0,
-            label="ingest",
-        )
+        if dup.status_code != 409:
+            _fail(f"Expected 409 on duplicate upload, got HTTP {dup.status_code}: {dup.text}")
 
         print("[6/8] Starting analysis pipeline ...")
         an = session.post(f"{base_url}/chats/{chat_id}/analyze", timeout=15)
@@ -151,8 +163,8 @@ def run_smoke(
         if res.status_code != 200:
             _fail(f"Get analysis failed: HTTP {res.status_code} {res.text}")
         papers = res.json().get("papers", [])
-        if not papers:
-            _fail(f"Analysis returned no papers: {res.json()}")
+        if len(papers) != len(pdf_paths):
+            _fail(f"Expected {len(pdf_paths)} papers in analysis, got {len(papers)}: {res.json()}")
 
         print("[8/8] Asking one QA question ...")
         qa = session.post(
@@ -190,7 +202,13 @@ def main() -> None:
         "--pdf",
         type=Path,
         default=Path("tests/fixtures/sample_paper.pdf"),
-        help="Path to sample PDF fixture",
+        help="Path to primary sample PDF fixture",
+    )
+    parser.add_argument(
+        "--second-pdf",
+        type=Path,
+        default=None,
+        help="Optional second PDF fixture for multi-paper smoke testing",
     )
     parser.add_argument("--email", default="smoke_test@example.com")
     parser.add_argument("--username", default="smoke_tester")
@@ -200,9 +218,10 @@ def main() -> None:
     parser.add_argument("--cleanup", action="store_true")
     args = parser.parse_args()
 
+    pdfs = [args.pdf] + ([args.second_pdf] if args.second_pdf else [])
     run_smoke(
         base_url=args.base_url,
-        pdf_path=args.pdf,
+        pdf_paths=pdfs,
         email=args.email,
         username=args.username,
         password=args.password,

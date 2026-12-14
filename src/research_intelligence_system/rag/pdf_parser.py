@@ -116,6 +116,8 @@ async def load_pdf_file(pdf_path: str) -> List[Document]:
 async def create_text_chunks(
     documents: List[Document],
     chat_id: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    source_filename: Optional[str] = None,
 ) -> List[Document]:
     if not documents:
         raise CustomException("No documents provided for chunking.")
@@ -141,17 +143,33 @@ async def create_text_chunks(
             "section":    c.metadata.get("section") or _tag_section(text),
             "char_count": len(text),
         }
+        if "page" in c.metadata and c.metadata["page"] is not None:
+            meta["page"] = int(c.metadata["page"])
         if chat_id:
             meta["chat_id"] = chat_id
+        if paper_id:
+            meta["paper_id"] = str(paper_id)
+        if source_filename:
+            meta["source_filename"] = source_filename
         chunks.append(Document(page_content=text, metadata=meta))
 
     logger.info(f"[CHUNKING] {len(chunks)} chunks generated")
     return chunks
 
 
-async def parse_pdf(pdf_path: str, chat_id: Optional[str] = None) -> List[Document]:
+async def parse_pdf(
+    pdf_path: str,
+    chat_id: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    source_filename: Optional[str] = None,
+) -> List[Document]:
     pages  = await load_pdf_file(pdf_path)
-    chunks = await create_text_chunks(pages, chat_id=chat_id)
+    chunks = await create_text_chunks(
+        pages,
+        chat_id=chat_id,
+        paper_id=paper_id,
+        source_filename=source_filename,
+    )
     return chunks
 
 

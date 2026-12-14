@@ -144,12 +144,21 @@ async def load_chat_history(chat_id: str, db: AsyncSession) -> List[dict]:
 
 
 async def delete_chat_session(chat_id: str) -> None:
-    from src.research_intelligence_system.rag.vector_store import async_delete_by_chat
-    import shutil, os
+    import os
+    import shutil
+    from src.research_intelligence_system.knowledge_graph.graph_builder import GraphBuilder
+
+    async def _safe_delete_graph() -> None:
+        try:
+            await GraphBuilder().delete_chat_graph(chat_id)
+        except Exception as e:
+            logger.warning(f"[CHAT DELETE] Neo4j cleanup skipped/failed for chat_id={chat_id}: {e}")
+
     await asyncio.gather(
         clear_memory(chat_id),
         asyncio.to_thread(invalidate_qa_cache, chat_id),
         async_delete_by_chat(chat_id),   # delete from Qdrant
+        _safe_delete_graph(),            # delete from Neo4j (non-fatal)
     )
     # delete PDF files from disk
     chat_dir = os.path.join("artifacts/data", chat_id)
