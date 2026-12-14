@@ -83,6 +83,21 @@ ignore = ["E501"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: tests requiring running PostgreSQL, Redis, Qdrant, and Neo4j services",
+]
+
+[tool.coverage.run]
+source = ["api", "src/research_intelligence_system"]
+omit = [
+    "archive/*",
+    "src/research_intelligence_system/inference/*",
+    "src/research_intelligence_system/scripts/*",
+]
+
+[tool.coverage.report]
+show_missing = true
 
 [tool.mypy]
 python_version = "3.11"

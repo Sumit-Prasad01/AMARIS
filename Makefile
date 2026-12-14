@@ -6,7 +6,7 @@ endif
 
 PYTHON := $(if $(wildcard $(VENV_BIN)/python*),$(VENV_BIN)/python,python)
 
-.PHONY: install up down api ui test lint format smoke
+.PHONY: install up down api ui test test-cov test-integration lint format smoke
 
 install:
 	uv sync --frozen --group dev --inexact
@@ -24,7 +24,13 @@ ui:
 	$(PYTHON) -m streamlit run frontend/app.py
 
 test:
-	$(PYTHON) -m pytest
+	$(PYTHON) -m pytest -m "not integration"
+
+test-cov:
+	$(PYTHON) -m pytest -m "not integration" --cov
+
+test-integration:
+	$(PYTHON) -m pytest -m integration
 
 lint:
 	$(PYTHON) -m ruff check .

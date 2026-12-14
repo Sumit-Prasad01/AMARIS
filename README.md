@@ -82,7 +82,7 @@ flowchart LR
 | `src/research_intelligence_system/inference/` | Standalone/fine-tuning inference helpers; not the primary web runtime. |
 | `research/` | Experiment and ablation notebooks. |
 | `scripts/` | Verification and maintenance utilities (`smoke_test.py`, `backfill_paper_id.py`, `find_orphans.py`). |
-| `tests/fixtures/` | Small sample fixtures (such as `sample_paper.pdf`) for smoke checks. |
+| `tests/` | Unit (`tests/unit`), integration (`tests/integration`), fakes (`tests/fakes.py`), and sample PDFs (`tests/fixtures/`). |
 | `archive/` | Legacy/scaffolding files (`app.py`, `main.py`, `template.py`); not part of the active runtime. |
 | `go-through.js` | A `docx` generator containing project narrative; it is reference material, not a runtime component. |
 | `System-Architecture.md` | Detailed implementation architecture. |
@@ -151,6 +151,18 @@ streamlit run frontend/app.py
 ```
 
 When GNU `make` is available, `make up && make api` and `make ui` wrap the commands above. Run `python scripts/smoke_test.py --cleanup` against the running API to verify registration, PDF upload, analysis, and QA end to end.
+
+### Tests
+
+- **Unit & API tests (no GPU, network, or external DBs required):**
+  ```powershell
+  .\.venv\Scripts\pytest.exe -m "not integration"
+  ```
+- **Integration tests (requires `docker compose up -d`; uses in-memory LLM/HF fakes):**
+  ```powershell
+  .\.venv\Scripts\pytest.exe -m integration
+  ```
+- **Coverage & lint:** `.\.venv\Scripts\pytest.exe --cov`, `.\.venv\Scripts\ruff.exe check .`, and `.pre-commit-config.yaml` (`ruff` hooks).
 
 Open `http://localhost:8501`; FastAPI OpenAPI documentation is at `http://localhost:8000/docs`.
 
@@ -227,7 +239,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI and Streamlit locally in `.venv` against containerized backing services.
 - Ingestion and analysis statuses are module-level dictionaries. They are lost on API restart and are not shared across multiple API workers.
 - The health endpoint currently checks PostgreSQL and Redis only, not Qdrant, Neo4j, Groq, or Tavily.
-- There are no automated unit/integration tests or CI checks beyond `scripts/smoke_test.py` and the placeholder `.github/workflows/.gitkeep` in this repository.
+- There is no GitHub Actions CI workflow configured yet beyond `.github/workflows/.gitkeep`.
 
 ## Documentation and research utilities
 

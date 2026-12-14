@@ -150,4 +150,3 @@ hf_cache/
 AMARIS_IMPLEMENTATION_PLAN.md
 docs/*
 uv.lock
-tests/*

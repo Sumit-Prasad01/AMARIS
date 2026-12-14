@@ -1,0 +1,71 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 945 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+14 TL
+(Sparse Attention Transformers for Scientific Document Retrieval) Tj T*
+(Abstract) Tj T*
+(We evaluate SparseSciBERT on the SciFact benchmark for scientific claim verification.) Tj T*
+(SparseSciBERT uses sliding window attention combined with dense passage retrieval.) Tj T*
+(On SciFact, SparseSciBERT achieves 74.2 F1 while reducing inference memory by 38 percent.) Tj T*
+(1. Introduction) Tj T*
+(Long scientific papers exceed standard 512-token encoder limits in retrieval pipelines.) Tj T*
+(Prior methods such as SciBERT truncate full papers to their abstracts or first pages.) Tj T*
+(This limitation motivates structured section-aware chunking and sparse attention mechanisms.) Tj T*
+(2. Methodology) Tj T*
+(SparseSciBERT extends SciBERT with local window attention of width 256 and global CLS tokens.) Tj T*
+(We train the model using contrastive InfoNCE loss on paired scientific abstracts and claims.) Tj T*
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 694 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+14 TL
+(3. Experiments and Results) Tj T*
+(We evaluate SparseSciBERT and baseline BM25 and DPR models on SciFact and PubMedQA.) Tj T*
+(On SciFact, SparseSciBERT achieves 74.2 F1 compared to 69.8 F1 for SciBERT and 61.5 F1 for BM25.) Tj T*
+(On PubMedQA, SparseSciBERT achieves 71.4 accuracy using 1.1 GB peak GPU memory.) Tj T*
+(4. Conclusion and Limitations) Tj T*
+(SparseSciBERT improves retrieval and verification accuracy on long scientific documents.) Tj T*
+(A key limitation is that evaluation covers English biomedical and computer science papers only.) Tj T*
+(Future work will extend sparse encoders to multilingual corpora and multi-hop citation graphs.) Tj T*
+ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000001312 00000 n 
+0000001438 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+2182
+%%EOF

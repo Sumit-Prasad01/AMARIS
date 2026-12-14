@@ -1,0 +1,67 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 756 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+14 TL
+(GraphFormer: Structural Attention for Citation Networks) Tj T*
+(Abstract) Tj T*
+(We introduce GraphFormer for node classification on the OGBN-Arxiv citation network.) Tj T*
+(GraphFormer combines shortest-path relative positional encodings with multi-head graph attention.) Tj T*
+(On OGBN-Arxiv, GraphFormer achieves 75.6 accuracy while training in 18 minutes.) Tj T*
+(1. Introduction) Tj T*
+(Message-passing graph neural networks suffer from oversmoothing on deep citation graphs.) Tj T*
+(Prior methods such as GraphSAGE and GAT aggregate only immediate neighborhoods per layer.) Tj T*
+(2. Methodology) Tj T*
+(GraphFormer computes k-hop structural encodings and applies masked self-attention over sampled subgraphs.) Tj T*
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 421 >>
+stream
+BT
+/F1 11 Tf
+50 750 Td
+14 TL
+(3. Results) Tj T*
+(On OGBN-Arxiv, GraphFormer achieves 75.6 accuracy versus 71.5 for GraphSAGE and 73.2 for GAT.) Tj T*
+(On Cora, GraphFormer achieves 88.9 accuracy using 0.9 GB peak VRAM.) Tj T*
+(4. Conclusion) Tj T*
+(GraphFormer improves citation node classification without oversmoothing.) Tj T*
+(Future work will evaluate GraphFormer on dynamic heterogeneous knowledge graphs.) Tj T*
+ET
+endstream
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000317 00000 n 
+0000001123 00000 n 
+0000001249 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+1720
+%%EOF

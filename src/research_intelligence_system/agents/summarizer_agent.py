@@ -24,6 +24,10 @@ logger = get_logger(__name__)
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="summarizer")
 
 
+def _get_llm(llm_id: str) -> ChatGroq:
+    return ChatGroq(model=llm_id, temperature=0.1)
+
+
 # ── Singleton BART model ──────────────────────────────────────────────────────
 class _BARTModel:
     _instance  = None
@@ -186,7 +190,7 @@ def _llm_synthesis_node(state: SummaryState) -> SummaryState:
     )
 
     try:
-        llm          = ChatGroq(model=state["llm_id"], temperature=0.1)
+        llm          = _get_llm(state["llm_id"])
         response     = llm.invoke(prompt)
         comprehensive = response.content.strip()
 

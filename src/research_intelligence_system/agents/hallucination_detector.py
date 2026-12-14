@@ -13,6 +13,7 @@ Score: 0.0 = fully grounded
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -72,12 +73,16 @@ def _get_model():
 # The import of this module happens at server startup, so the 4s cost is
 # paid once at boot — not once per paper.
 def _prewarm() -> None:
-    """Trigger model load in a background thread at import time."""
+    """Trigger model load in a background thread at import time unless disabled."""
+    if os.getenv("AMARIS_DISABLE_PREWARM", "").lower() in ("1", "true", "yes"):
+        return
+
     def _load():
         _get_model()
 
     t = threading.Thread(target=_load, daemon=True, name="cross-encoder-prewarm")
     t.start()
+
 
 _prewarm()
 
