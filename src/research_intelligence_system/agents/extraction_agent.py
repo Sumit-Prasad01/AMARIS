@@ -9,6 +9,10 @@ from langgraph.graph import END, StateGraph
 
 from src.research_intelligence_system.core.groq_limiter import wait_for_groq
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 logger = get_logger(__name__)
 
@@ -154,6 +158,7 @@ def _extract_node(state: ExtractionState) -> ExtractionState:
     try:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
+        record_llm_usage(state["llm_id"], response)
         raw      = response.content.strip()
 
         raw = re.sub(r'```(?:json)?\s*', '', raw)
@@ -271,11 +276,7 @@ class ExtractionAgent:
         Falls back to regex extraction if LLM fails twice.
         Returns entities dict.
         """
-        import asyncio
-
         await wait_for_groq(self.llm_id, "extraction")
-
-        loop = asyncio.get_running_loop()
 
         initial_state: ExtractionState = {
             "paper_id":    paper_id,
@@ -286,7 +287,7 @@ class ExtractionAgent:
             "error":       "",
         }
 
-        result = await loop.run_in_executor(
+        result = await run_in_context(
             None, lambda: _graph.invoke(initial_state)
         )
 

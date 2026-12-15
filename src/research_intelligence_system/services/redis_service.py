@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 import json
 import threading
@@ -33,11 +34,15 @@ async def get_redis() -> aioredis.Redis:
     return _redis
 
 
-async def check_redis_health() -> bool:
-    try:
+async def check_redis_health(timeout_s: float = 2.0) -> bool:
+    async def _ping() -> bool:
         r = await get_redis()
-        return await r.ping()
-    except Exception:
+        return bool(await r.ping())
+
+    try:
+        return await asyncio.wait_for(_ping(), timeout=timeout_s)
+    except Exception as e:
+        logger.warning(f"Redis health check failed: {e}")
         return False
 
 

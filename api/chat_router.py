@@ -25,6 +25,7 @@ from src.research_intelligence_system.services.chat_service import (
     delete_chat_session, load_chat_history, process_chat, stream_chat,
 )
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import chat_id_var
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["chats"])
@@ -64,6 +65,7 @@ async def get_history(
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -77,6 +79,7 @@ async def rename_chat(
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -90,6 +93,7 @@ async def remove_chat(
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     ok = await delete_chat(db, chat_id, user["sub"])
     if not ok:
         raise HTTPException(404, "Chat not found.")
@@ -105,6 +109,7 @@ async def send_message(
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -124,6 +129,7 @@ async def stream_message(
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")

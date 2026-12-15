@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 import re
-import asyncio
 from typing import Any, Dict, List, TypedDict
 
 from langchain_groq import ChatGroq
@@ -14,6 +13,10 @@ from langgraph.graph import END, StateGraph
 from src.research_intelligence_system.core.groq_limiter import wait_for_groq
 
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 logger = get_logger(__name__)
 
@@ -253,6 +256,7 @@ def _extract_triples_node(state: TripleState) -> TripleState:
     try:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
+        record_llm_usage(state["llm_id"], response)
         raw      = response.content.strip()
         logger.info(f"[TRIPLES DEBUG] raw={raw[:300]}")
 
@@ -277,8 +281,8 @@ def _extract_triples_node(state: TripleState) -> TripleState:
                     triples  = json.loads(partial)
                     logger.info(f"[TRIPLES] partial recovery: {len(triples)} triples")
                     return {**state, "triples": triples, "error": ""}
-                except Exception:
-                    pass
+                except Exception as rec_err:
+                    logger.debug(f"[TRIPLES] partial recovery failed: {rec_err}")
             raise ValueError("Response truncated and partial recovery failed")
 
         cleaned = raw[start:end + 1]
@@ -386,7 +390,6 @@ class TripleExtractor:
     async def extract(self, paper_id: str, sections: Dict, entities: Dict) -> List[Dict]:
         await wait_for_groq("openai/gpt-oss-120b", "triples")
 
-        loop = asyncio.get_running_loop()
         initial_state: TripleState = {
             "paper_id":    paper_id,
             "llm_id":      "openai/gpt-oss-120b",
@@ -396,7 +399,7 @@ class TripleExtractor:
             "retry_count": 0,
             "error":       "",
         }
-        result  = await loop.run_in_executor(None, lambda: _graph.invoke(initial_state))
+        result  = await run_in_context(None, lambda: _graph.invoke(initial_state))
         triples = result.get("triples", [])
         if not triples:
             logger.warning(f"[TRIPLES] no triples extracted for paper_id={paper_id}")

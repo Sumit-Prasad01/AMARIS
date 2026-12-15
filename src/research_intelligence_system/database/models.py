@@ -280,3 +280,53 @@ class GraphSnapshot(Base):
         Index("ix_snapshot_chat_order", "chat_id", "snapshot_order"),
         Index("ix_snapshot_paper",      "paper_id"),
     )
+
+
+class AnalysisRun(Base):
+    """Tracks one end-to-end OrchestratorAgent execution for a chat."""
+
+    __tablename__ = "analysis_runs"
+
+    id          = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    chat_id     = Column(UUID(as_uuid=True), ForeignKey("chats.id", ondelete="CASCADE"),
+                         nullable=False, index=True)
+    llm_id      = Column(String(100), nullable=False, default="")
+    status      = Column(String(32), nullable=False, default="running")
+    error       = Column(Text, default="")
+    started_at  = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+    duration_ms = Column(Float, nullable=True)
+
+    stages = relationship("AnalysisStageRun", back_populates="run", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_analysis_runs_chat_started", "chat_id", "started_at"),
+    )
+
+
+class AnalysisStageRun(Base):
+    """Per-stage timing, status, and LLM token usage for an AnalysisRun."""
+
+    __tablename__ = "analysis_stage_runs"
+
+    id            = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id        = Column(UUID(as_uuid=True), ForeignKey("analysis_runs.id", ondelete="CASCADE"),
+                           nullable=False, index=True)
+    chat_id       = Column(UUID(as_uuid=True), nullable=False, index=True)
+    paper_id      = Column(UUID(as_uuid=True), nullable=True, index=True)
+    stage         = Column(String(64), nullable=False)
+    status        = Column(String(32), nullable=False, default="running")
+    model_name    = Column(String(120), nullable=True)
+    input_tokens  = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    total_tokens  = Column(Integer, nullable=True)
+    error         = Column(Text, nullable=True)
+    started_at    = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at   = Column(DateTime(timezone=True), nullable=True)
+    duration_ms   = Column(Float, nullable=True)
+
+    run = relationship("AnalysisRun", back_populates="stages")
+
+    __table_args__ = (
+        Index("ix_stage_runs_run_started", "run_id", "started_at"),
+    )

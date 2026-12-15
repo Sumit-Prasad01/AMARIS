@@ -18,6 +18,10 @@ from langgraph.graph import END, StateGraph
 from src.research_intelligence_system.core.groq_limiter import wait_for_groq
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 logger = get_logger(__name__)
 
@@ -192,6 +196,7 @@ def _llm_synthesis_node(state: SummaryState) -> SummaryState:
     try:
         llm          = _get_llm(state["llm_id"])
         response     = llm.invoke(prompt)
+        record_llm_usage(state["llm_id"], response)
         comprehensive = response.content.strip()
 
         logger.info(f"[SUMMARIZER] comprehensive summary: {len(comprehensive)} chars")
@@ -255,8 +260,6 @@ class SummarizerAgent:
         """
         await wait_for_groq(self.llm_id, "summarization")
 
-        loop = asyncio.get_running_loop()
-
         initial_state: SummaryState = {
             "paper_id":          paper_id,
             "llm_id":            self.llm_id,
@@ -268,7 +271,7 @@ class SummarizerAgent:
             "error":             "",
         }
 
-        result = await loop.run_in_executor(
+        result = await run_in_context(
             _POOL, lambda: _graph.invoke(initial_state)
         )
 

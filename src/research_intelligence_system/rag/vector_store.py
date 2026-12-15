@@ -354,3 +354,21 @@ async def async_search_with_score(query: str, k: int = 5,
                                    chat_id: Optional[str] = None,
                                    paper_ids: Optional[List[str]] = None) -> List[Tuple[Document, float]]:
     return await _offload(_store.search_with_score, query, k, chat_id, paper_ids)
+
+
+def _ping_qdrant(timeout_s: float) -> bool:
+    client = QdrantClient(url=settings.QDRANT_URL, timeout=timeout_s)
+    try:
+        client.get_collections()
+        return True
+    finally:
+        client.close()
+
+
+async def check_qdrant_health(timeout_s: float = 2.0) -> bool:
+    """Health check — returns True if Qdrant is reachable."""
+    try:
+        return await asyncio.wait_for(_offload(_ping_qdrant, timeout_s), timeout=timeout_s)
+    except Exception as e:
+        logger.warning(f"Qdrant health check failed: {e}")
+        return False

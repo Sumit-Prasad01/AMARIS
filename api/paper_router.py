@@ -26,12 +26,14 @@ from src.research_intelligence_system.database.chat_repository import get_chat
 from src.research_intelligence_system.database.database import get_db
 from src.research_intelligence_system.database.paper_repository import (
     get_comparison,
+    get_latest_analysis_run_with_stages,
     get_literature_review,
     get_paper_analyses,
     get_paper_by_hash,
 )
 from src.research_intelligence_system.pipeline.paper_processing_pipeline import ingest_pdf
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import chat_id_var, paper_id_var
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["papers"])
@@ -71,6 +73,7 @@ async def _run_ingest(
     """Ingest a single PDF -> PaperAnalysis (pending) -> Qdrant."""
     from src.research_intelligence_system.database.database import AsyncSessionLocal
 
+    chat_id_var.set(chat_id)
     logger.info(f"[INGEST] starting chat_id={chat_id} file={file_path}")
     try:
         async with AsyncSessionLocal() as db:
@@ -80,6 +83,8 @@ async def _run_ingest(
                 db=db,
                 source_filename=source_filename,
             )
+        if paper_id:
+            paper_id_var.set(paper_id)
 
         state = _ingest_status.get(chat_id, {})
         existing_ids = list(state.get("paper_ids", []))
@@ -116,6 +121,7 @@ async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None
     from src.research_intelligence_system.agents.orchestrator_agent import OrchestratorAgent
     from src.research_intelligence_system.database.database import AsyncSessionLocal
 
+    chat_id_var.set(chat_id)
     _set_analysis(chat_id, "running")
     logger.info(f"[ANALYSIS] starting chat_id={chat_id} papers={paper_ids}")
 
@@ -143,6 +149,7 @@ async def upload_pdf(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -202,6 +209,7 @@ async def ingest_status(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -222,6 +230,7 @@ async def trigger_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Trigger full multi-agent analysis. Called when user clicks 'Run Analysis'."""
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -246,13 +255,35 @@ async def analysis_status(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
-    return _analysis_status.get(
-        chat_id,
-        {"status": "not_started", "error": None},
-    )
+
+    mem_state = _analysis_status.get(chat_id)
+    run_data = await get_latest_analysis_run_with_stages(db, chat_id) if db is not None else None
+
+    if mem_state:
+        resp = {
+            "status": mem_state.get("status", "not_started"),
+            "error": mem_state.get("error"),
+            "stages": run_data["stages"] if run_data else [],
+        }
+        if run_data:
+            resp["run_id"] = run_data["run_id"]
+            resp["duration_ms"] = run_data["duration_ms"]
+        return resp
+
+    if run_data:
+        return {
+            "status": run_data["status"],
+            "error": run_data["error"],
+            "run_id": run_data["run_id"],
+            "duration_ms": run_data["duration_ms"],
+            "stages": run_data["stages"],
+        }
+
+    return {"status": "not_started", "error": None, "stages": []}
 
 
 @router.get("/{chat_id}/analysis")
@@ -262,6 +293,7 @@ async def get_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Return all agent outputs for this chat."""
+    chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")

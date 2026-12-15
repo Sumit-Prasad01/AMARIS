@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 @dataclass
 class FakeAIMessage:
     content: str
+    usage_metadata: Optional[Dict[str, int]] = None
 
 
 class FakeLLM:
@@ -24,9 +25,17 @@ class FakeLLM:
     def invoke(self, prompt: Any) -> FakeAIMessage:
         text = prompt if isinstance(prompt, str) else str(prompt)
         self.calls.append(text)
-        if self._handler is not None:
-            return FakeAIMessage(content=self._handler(text))
-        return FakeAIMessage(content=self._default_response(text))
+        out = self._handler(text) if self._handler is not None else self._default_response(text)
+        in_tok = max(1, len(text.split()))
+        out_tok = max(1, len(out.split()))
+        return FakeAIMessage(
+            content=out,
+            usage_metadata={
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+            },
+        )
 
     async def astream(self, prompt: Any):
         msg = self.invoke(prompt)

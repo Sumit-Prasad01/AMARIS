@@ -37,14 +37,41 @@ async def test_health_ok_and_degraded(monkeypatch) -> None:
 
     monkeypatch.setattr(health_router, "check_db_health", _ok)
     monkeypatch.setattr(health_router, "check_redis_health", _ok)
+    monkeypatch.setattr(health_router, "check_qdrant_health", _ok)
+    monkeypatch.setattr(health_router, "check_neo4j_health", _ok)
+
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_live = await client.get("/api/v1/health/live")
+        assert r_live.status_code == 200
+        assert r_live.json() == {"status": "ok"}
+
+        r_ready = await client.get("/api/v1/health/ready")
+        assert r_ready.status_code == 200
+        ready_body = r_ready.json()
+        assert ready_body["status"] == "ok"
+        assert ready_body["postgresql"] == "ok"
+        assert ready_body["redis"] == "ok"
+        assert ready_body["qdrant"] == "ok"
+        assert ready_body["neo4j"] == "ok"
+        assert isinstance(ready_body["groq"]["configured"], bool)
+        assert isinstance(ready_body["tavily"]["configured"], bool)
+
         r = await client.get("/api/v1/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "database": "ok", "redis": "ok"}
+    assert r.json()["status"] == "ok"
+    assert r.json()["database"] == "ok"
+    assert r.json()["redis"] == "ok"
 
-    monkeypatch.setattr(health_router, "check_redis_health", _down)
+    # Simulate Qdrant down: /health/live stays 200, /health/ready returns 503
+    monkeypatch.setattr(health_router, "check_qdrant_health", _down)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_live2 = await client.get("/api/v1/health/live")
+        r_ready2 = await client.get("/api/v1/health/ready")
         r2 = await client.get("/api/v1/health")
+    assert r_live2.status_code == 200
+    assert r_ready2.status_code == 503
+    assert r_ready2.json()["status"] == "degraded"
+    assert r_ready2.json()["qdrant"] == "unreachable"
     assert r2.status_code == 200
     assert r2.json()["status"] == "degraded"
 
@@ -235,3 +262,66 @@ async def test_chat_crud_routes(monkeypatch) -> None:
 
         r_missing = await client.get(f"/api/v1/chats/{uuid.uuid4()}/history")
         assert r_missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_request_id_header_and_analysis_status_stages(monkeypatch) -> None:
+    cid = str(uuid.uuid4())
+    app.dependency_overrides[get_current_user] = lambda: {"sub": "user-a"}
+
+    async def _get(_db, req_cid, uid):
+        return SimpleNamespace(id=uuid.UUID(cid)) if req_cid == cid and uid == "user-a" else None
+
+    async def _latest(_db, req_cid):
+        return {
+            "run_id": str(uuid.uuid4()),
+            "status": "complete",
+            "error": None,
+            "llm_id": "llama-3.3-70b-versatile",
+            "duration_ms": 125.5,
+            "started_at": "2026-01-01T00:00:00+00:00",
+            "finished_at": "2026-01-01T00:00:00+00:00",
+            "stages": [
+                {
+                    "stage": "entity_extraction",
+                    "paper_id": str(uuid.uuid4()),
+                    "status": "complete",
+                    "duration_ms": 42.0,
+                    "model_name": "llama-3.3-70b-versatile",
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "total_tokens": 150,
+                    "error": None,
+                    "started_at": "2026-01-01T00:00:00+00:00",
+                    "finished_at": "2026-01-01T00:00:00+00:00",
+                }
+            ],
+        }
+
+    class _DummyAsyncSession:
+        pass
+
+    async def _db_with_session():
+        yield _DummyAsyncSession()
+
+    app.dependency_overrides[get_db] = _db_with_session
+    monkeypatch.setattr(paper_router, "get_chat", _get)
+    monkeypatch.setattr(paper_router, "get_latest_analysis_run_with_stages", _latest)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        r_default_id = await client.get("/api/v1/health/live")
+        assert "x-request-id" in r_default_id.headers
+        assert len(r_default_id.headers["x-request-id"]) >= 8
+
+        r_status = await client.get(
+            f"/api/v1/chats/{cid}/analysis-status",
+            headers={"X-Request-ID": "req-trace-42"},
+        )
+    assert r_status.status_code == 200
+    assert r_status.headers["x-request-id"] == "req-trace-42"
+    body = r_status.json()
+    assert body["status"] == "complete"
+    assert body["duration_ms"] == 125.5
+    assert len(body["stages"]) == 1
+    assert body["stages"][0]["stage"] == "entity_extraction"
+    assert body["stages"][0]["total_tokens"] == 150

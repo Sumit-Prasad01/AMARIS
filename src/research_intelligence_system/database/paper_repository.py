@@ -1,13 +1,21 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import uuid
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from src.research_intelligence_system.database.models import (
-    KnowledgeTriple, LiteratureReview, PaperAnalysis, PaperComparison, GraphSnapshot
+    AnalysisRun,
+    AnalysisStageRun,
+    GraphSnapshot,
+    KnowledgeTriple,
+    LiteratureReview,
+    PaperAnalysis,
+    PaperComparison,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -337,3 +345,135 @@ async def get_latest_snapshot(
         .where(GraphSnapshot.chat_id == uuid.UUID(chat_id))
         .order_by(GraphSnapshot.snapshot_order.desc())
     )
+
+
+# ── AnalysisRun / AnalysisStageRun ───────────────────────────────────────────
+async def create_analysis_run(
+    db: AsyncSession,
+    chat_id: str,
+    llm_id: str,
+) -> AnalysisRun:
+    run = AnalysisRun(
+        id=uuid.uuid4(),
+        chat_id=uuid.UUID(chat_id),
+        llm_id=llm_id,
+        status="running",
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(run)
+    await db.commit()
+    await db.refresh(run)
+    return run
+
+
+async def finish_analysis_run(
+    db: AsyncSession,
+    run_id: str,
+    status: str,
+    duration_ms: float,
+    error: str = "",
+) -> None:
+    await db.execute(
+        update(AnalysisRun)
+        .where(AnalysisRun.id == uuid.UUID(run_id))
+        .values(
+            status=status,
+            duration_ms=round(duration_ms, 2),
+            error=error,
+            finished_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
+
+
+async def create_stage_run(
+    db: AsyncSession,
+    run_id: str,
+    chat_id: str,
+    stage: str,
+    paper_id: Optional[str] = None,
+) -> AnalysisStageRun:
+    stage_run = AnalysisStageRun(
+        id=uuid.uuid4(),
+        run_id=uuid.UUID(run_id),
+        chat_id=uuid.UUID(chat_id),
+        paper_id=uuid.UUID(paper_id) if paper_id else None,
+        stage=stage,
+        status="running",
+        started_at=datetime.now(timezone.utc),
+    )
+    db.add(stage_run)
+    await db.commit()
+    await db.refresh(stage_run)
+    return stage_run
+
+
+async def finish_stage_run(
+    db: AsyncSession,
+    stage_id: str,
+    status: str,
+    duration_ms: float,
+    model_name: Optional[str] = None,
+    input_tokens: Optional[int] = None,
+    output_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
+    error: Optional[str] = None,
+) -> None:
+    await db.execute(
+        update(AnalysisStageRun)
+        .where(AnalysisStageRun.id == uuid.UUID(stage_id))
+        .values(
+            status=status,
+            duration_ms=round(duration_ms, 2),
+            model_name=model_name,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=total_tokens,
+            error=error,
+            finished_at=datetime.now(timezone.utc),
+        )
+    )
+    await db.commit()
+
+
+async def get_latest_analysis_run_with_stages(
+    db: AsyncSession,
+    chat_id: str,
+) -> Optional[Dict[str, Any]]:
+    run = await db.scalar(
+        select(AnalysisRun)
+        .where(AnalysisRun.chat_id == uuid.UUID(chat_id))
+        .options(selectinload(AnalysisRun.stages))
+        .order_by(AnalysisRun.started_at.desc())
+    )
+    if not run:
+        return None
+    stages_sorted = sorted(
+        run.stages,
+        key=lambda s: (s.started_at or datetime.min.replace(tzinfo=timezone.utc)),
+    )
+    return {
+        "run_id": str(run.id),
+        "status": run.status,
+        "error": run.error or None,
+        "llm_id": run.llm_id,
+        "duration_ms": run.duration_ms,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "stages": [
+            {
+                "stage": s.stage,
+                "paper_id": str(s.paper_id) if s.paper_id else None,
+                "status": s.status,
+                "duration_ms": s.duration_ms,
+                "model_name": s.model_name,
+                "input_tokens": s.input_tokens,
+                "output_tokens": s.output_tokens,
+                "total_tokens": s.total_tokens,
+                "error": s.error,
+                "started_at": s.started_at.isoformat() if s.started_at else None,
+                "finished_at": s.finished_at.isoformat() if s.finished_at else None,
+            }
+            for s in stages_sorted
+        ],
+    }

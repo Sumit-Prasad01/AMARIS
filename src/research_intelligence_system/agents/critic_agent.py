@@ -22,6 +22,10 @@ from typing import Any, Dict, List, Optional, TypedDict
 
 from langchain_groq import ChatGroq
 from langgraph.graph import END, StateGraph
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 from src.research_intelligence_system.core.groq_limiter import (
     sync_wait_for_groq,
@@ -218,6 +222,7 @@ def _critic_node(state: CriticState) -> CriticState:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()   # ← update _last_call to NOW
+        record_llm_usage(state["llm_id"], response)
 
         raw = response.content.strip()
 
@@ -289,6 +294,7 @@ def _refine_node(state: CriticState) -> CriticState:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()   # ← update _last_call to NOW
+        record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
         logger.info(f"[CRITIC] refined summary generated ({len(refined)} chars)")
@@ -361,6 +367,7 @@ def _hallucination_refine_node(state: CriticState) -> CriticState:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()   # ← update _last_call to NOW
+        record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
         logger.info(f"[CRITIC] hallucination-refined summary ({len(refined)} chars)")
@@ -479,10 +486,6 @@ class CriticAgent:
         token bucket. The orchestrator must NOT call notify_groq_complete()
         after this method — the nodes handle all throttling internally.
         """
-        import asyncio
-
-        loop = asyncio.get_running_loop()
-
         initial_state: CriticState = {
             "paper_id":               paper_id,
             "llm_id":                 self.llm_id,
@@ -501,7 +504,7 @@ class CriticAgent:
             "_feedback":              "",
         }
 
-        result = await loop.run_in_executor(
+        result = await run_in_context(
             None, lambda: _graph.invoke(initial_state)
         )
 

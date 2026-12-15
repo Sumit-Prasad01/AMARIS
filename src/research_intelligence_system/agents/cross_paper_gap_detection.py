@@ -22,6 +22,10 @@ import re
 from typing import Any, Dict, List, Optional
 
 from langchain_groq import ChatGroq
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -279,7 +283,8 @@ async def detect_cross_paper_gaps(
 
     try:
         llm      = _get_llm(llm_id)
-        response = await loop.run_in_executor(None, lambda: llm.invoke(prompt))
+        response = await run_in_context(None, lambda: llm.invoke(prompt))
+        record_llm_usage(llm_id, response)
         raw      = response.content.strip()
 
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)

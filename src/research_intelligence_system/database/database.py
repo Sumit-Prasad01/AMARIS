@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from typing import AsyncGenerator
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -53,11 +55,16 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
 
 
-async def check_db_health() -> bool:
+async def check_db_health(timeout_s: float = 2.0) -> bool:
     """Health check — returns True if DB is reachable."""
-    try:
+
+    async def _ping() -> bool:
         async with AsyncSessionLocal() as session:
-            await session.execute(__import__("sqlalchemy").text("SELECT 1"))
+            await session.execute(text("SELECT 1"))
         return True
-    except Exception:
+
+    try:
+        return await asyncio.wait_for(_ping(), timeout=timeout_s)
+    except Exception as e:
+        logger.warning(f"Database health check failed: {e}")
         return False

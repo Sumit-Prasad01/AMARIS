@@ -3,7 +3,6 @@ literature_review_agent.py — LangGraph-based literature review generator
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from typing import Any, Dict, List, TypedDict
@@ -15,6 +14,10 @@ from src.research_intelligence_system.core.groq_limiter import (
     notify_groq_complete,
 )
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 logger = get_logger(__name__)
 
@@ -175,6 +178,7 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
             papers_summary=papers_summary[:3000]
         ))
         notify_groq_complete()   # ← update _last_call to NOW (after LLM responded)
+        record_llm_usage(state["llm_id"], response)
 
         result = _parse_json_safe(response.content.strip())
         themes = [_clean_text(t) for t in result.get("themes", []) if isinstance(t, str)]
@@ -241,6 +245,7 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()   # ← update _last_call immediately after LLM responds
+        record_llm_usage(state["llm_id"], response)
 
         raw    = response.content.strip()
         result = _parse_json_safe(raw)
@@ -317,8 +322,6 @@ class LiteratureReviewAgent:
         not here. notify_groq_complete() is called after each llm.invoke().
         Do NOT add wait_for_groq here — it would double-count the token budget.
         """
-        loop = asyncio.get_running_loop()
-
         initial_state: LitReviewState = {
             "chat_id":               chat_id,
             "llm_id":                self.llm_id,
@@ -333,7 +336,7 @@ class LiteratureReviewAgent:
             "error":                 "",
         }
 
-        result = await loop.run_in_executor(
+        result = await run_in_context(
             None, lambda: _graph.invoke(initial_state)
         )
 

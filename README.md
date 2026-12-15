@@ -212,15 +212,17 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `POST` | `/chats/{chat_id}/upload` | Upload one PDF and queue ingestion. |
 | `GET` | `/chats/{chat_id}/status` | Read in-memory ingestion status. |
 | `POST` | `/chats/{chat_id}/analyze` | Start the background analysis pipeline. |
-| `GET` | `/chats/{chat_id}/analysis-status` | Read in-memory analysis status. |
+| `GET` | `/chats/{chat_id}/analysis-status` | Read analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
 | `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper and cross-paper outputs. |
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer. |
 | `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer ending with `[DONE]`. |
-| `GET` | `/health` | Check PostgreSQL and Redis connectivity. |
+| `GET` | `/health/live` | Liveness probe (confirms the API process is up). |
+| `GET` | `/health/ready` | Readiness probe checking PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) and Groq/Tavily config. |
+| `GET` | `/health` | Aggregate health endpoint returning full readiness component status (`200`). |
 
 ## Storage and retention
 
-- **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, and graph snapshots.
+- **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, graph snapshots, and analysis stage observability (`analysis_runs`, `analysis_stage_runs`).
 - **Qdrant:** chunk embeddings in the `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`; per-paper analysis filters by `chat_id` + `paper_id`, and QA supports optional `paper_ids` filtering.
 - **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
 - **Redis:** last 10 chat messages for 24 hours, one-day session records, and JWT blocklist entries whose TTL equals the remaining token lifetime.
@@ -234,11 +236,16 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - Uploaded files must have a `.pdf` extension, `%PDF-` magic bytes, and be at most 50 MB. Duplicate uploads (matching MD5 hash in the same chat) are rejected with HTTP `409`. Names are prefixed with a generated UUID before writing to disk.
 - Use distinct long random secrets and non-default database credentials outside local development. The compose defaults and any local `.env` values are not production-safe.
 
+## Observability and logging
+
+- **Structured logs:** Application logs emit single-line JSON by default (`LOG_FORMAT=json`, `LOG_LEVEL=INFO`) to `stdout` and `logs/log_YYYY-MM-DD.log`; set `LOG_FORMAT=text` for human-readable output.
+- **Request correlation:** FastAPI middleware accepts or generates `X-Request-ID`, echoes it in response headers, and propagates `request_id`, `user_id`, `chat_id`, and `paper_id` via `contextvars` without logging PII or secrets.
+- **Pipeline stage telemetry:** `OrchestratorAgent` persists run and per-stage status, duration (`duration_ms`), model name, and LLM token counts in `analysis_runs` and `analysis_stage_runs`, surfaced in `GET /api/v1/chats/{chat_id}/analysis-status`.
+
 ## Known limitations
 
 - `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI and Streamlit locally in `.venv` against containerized backing services.
-- Ingestion and analysis statuses are module-level dictionaries. They are lost on API restart and are not shared across multiple API workers.
-- The health endpoint currently checks PostgreSQL and Redis only, not Qdrant, Neo4j, Groq, or Tavily.
+- Ingestion statuses are still module-level dictionaries and are not shared across multiple API workers (full durable job queues are planned for Phase 5).
 - There is no GitHub Actions CI workflow configured yet beyond `.github/workflows/.gitkeep`.
 
 ## Documentation and research utilities

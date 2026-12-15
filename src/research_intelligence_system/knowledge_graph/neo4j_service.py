@@ -85,8 +85,8 @@ class Neo4jService:
         for c in constraints:
             try:
                 self._run(c)
-            except Exception:
-                pass   # constraint may already exist
+            except Exception as e:
+                logger.debug(f"[NEO4J] constraint setup skipped: {e}")
 
     # ── Node creation ─────────────────────────────────────────────────────────
     def create_paper_node(self, chat_id: str, paper_id: str, filename: str) -> None:
@@ -250,7 +250,8 @@ class Neo4jService:
                 chat_id=chat_id,
             )
             return [r["name"] for r in results if r.get("name")]
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[NEO4J] get_nodes_by_type failed ({label}): {e}")
             return []
 
     def get_edges_by_type(self, chat_id: str, relation: str) -> List[Dict]:
@@ -264,7 +265,8 @@ class Neo4jService:
                 chat_id=chat_id,
             )
             return results
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[NEO4J] get_edges_by_type failed ({relation}): {e}")
             return []
 
     # ── Query: similar papers ─────────────────────────────────────────────────
@@ -280,7 +282,8 @@ class Neo4jService:
                 name=entity_name, chat_id=chat_id,
             )
             return [r["name"] for r in results if r.get("name")]
-        except Exception:
+        except Exception as e:
+            logger.warning(f"[NEO4J] get_related_entities failed ({entity_name}): {e}")
             return []
 
     # ── Delete ────────────────────────────────────────────────────────────────
@@ -326,7 +329,8 @@ class Neo4jService:
         try:
             self._run("RETURN 1")
             return True
-        except Exception:
+        except Exception as e:
+            logger.warning(f"Neo4j health check failed: {e}")
             return False
 
 
@@ -335,10 +339,14 @@ def get_neo4j() -> Neo4jService:
     return Neo4jService()
 
 
-async def check_neo4j_health() -> bool:
+async def check_neo4j_health(timeout_s: float = 2.0) -> bool:
     import asyncio
     try:
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, lambda: Neo4jService().health_check())
-    except Exception:
+        return await asyncio.wait_for(
+            loop.run_in_executor(None, lambda: Neo4jService().health_check()),
+            timeout=timeout_s,
+        )
+    except Exception as e:
+        logger.warning(f"Neo4j health check failed: {e}")
         return False

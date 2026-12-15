@@ -18,6 +18,10 @@ from src.research_intelligence_system.core.groq_limiter import (
     sync_wait_for_groq,
 )
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    record_llm_usage,
+    run_in_context,
+)
 
 logger = get_logger(__name__)
 
@@ -489,6 +493,7 @@ def _compare_node(state: ComparisonState) -> ComparisonState:
         llm      = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()
+        record_llm_usage(state["llm_id"], response)
 
         raw = response.content.strip()
         raw = re.sub(r'```(?:json)?\s*', '', raw)
@@ -573,9 +578,6 @@ class ComparisonAgent:
         _compare_node is self-throttling (sync_wait_for_groq + notify_groq_complete).
         The orchestrator must NOT call notify_groq_complete() after this method.
         """
-        import asyncio
-        loop = asyncio.get_running_loop()
-
         initial_state: ComparisonState = {
             "chat_id":          chat_id,
             "llm_id":           self.llm_id,
@@ -591,7 +593,7 @@ class ComparisonAgent:
             "error":            "",
         }
 
-        result = await loop.run_in_executor(
+        result = await run_in_context(
             None, lambda: _graph.invoke(initial_state)
         )
 

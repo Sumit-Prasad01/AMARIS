@@ -11,6 +11,7 @@ from src.research_intelligence_system.rag.llm import load_llm
 from src.research_intelligence_system.rag.retriever import retrieve_documents_async
 from src.research_intelligence_system.tools.web_search import async_web_search
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import record_llm_usage
 
 logger = get_logger(__name__)
 
@@ -221,6 +222,7 @@ async def run_qa_system(
 
     try:
         raw    = await asyncio.to_thread(llm.invoke, prompt)
+        record_llm_usage(llm_id, raw)
         answer = _fix_formatting(_extract(raw))
     except Exception as e:
         logger.error(f"[QA] LLM failed: {e}")

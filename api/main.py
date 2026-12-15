@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
+import uuid
 from contextlib import asynccontextmanager
-import asyncio
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +16,12 @@ from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.database.database import init_db
 from src.research_intelligence_system.services.redis_service import get_redis
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.observability import (
+    chat_id_var,
+    paper_id_var,
+    request_id_var,
+    user_id_var,
+)
 
 logger = get_logger(__name__)
 _LOOP  = "uvloop" if sys.platform != "win32" else "asyncio"
@@ -53,14 +60,31 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # ── Request timing ────────────────────────────────────────────────────────
+    # ── Request ID + timing ───────────────────────────────────────────────────
     @app.middleware("http")
     async def _timing(request: Request, call_next):
-        t0  = time.perf_counter()
-        res = await call_next(request)
-        ms  = round((time.perf_counter() - t0) * 1000)
+        req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        t_req = request_id_var.set(req_id)
+        t_usr = user_id_var.set(None)
+        t_chat = chat_id_var.set(None)
+        t_paper = paper_id_var.set(None)
+        t0 = time.perf_counter()
+        try:
+            res = await call_next(request)
+        finally:
+            request_id_var.reset(t_req)
+            user_id_var.reset(t_usr)
+            chat_id_var.reset(t_chat)
+            paper_id_var.reset(t_paper)
+        ms = round((time.perf_counter() - t0) * 1000)
+        res.headers["X-Request-ID"] = req_id
         res.headers["X-Response-Time-Ms"] = str(ms)
-        logger.info(f"{request.method} {request.url.path} → {res.status_code} ({ms}ms)")
+        # Rebind briefly so the access log line carries the same request_id
+        t_log = request_id_var.set(req_id)
+        try:
+            logger.info(f"{request.method} {request.url.path} -> {res.status_code} ({ms}ms)")
+        finally:
+            request_id_var.reset(t_log)
         return res
 
     # ── Global error handler ──────────────────────────────────────────────────

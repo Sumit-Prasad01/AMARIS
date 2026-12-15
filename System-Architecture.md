@@ -223,6 +223,8 @@ The retriever filters Qdrant by `metadata.chat_id`, creates a per-chat BM25 inde
 | `paper_comparisons` | Paper ids, comparison type/table, ranking, trends, positioning, web-paper records. |
 | `literature_reviews` | Themes, review, gap summary, directions, quality, cross-paper fields. |
 | `graph_snapshots` | Ordered graph/gap evolution metrics and snapshot JSON. |
+| `analysis_runs` | Per-run status, total duration (`duration_ms`), LLM ID, timestamps, and error summary. |
+| `analysis_stage_runs` | Per-stage status, `duration_ms`, `model_name`, `input_tokens`, `output_tokens`, `total_tokens`, and error detail. |
 
 `PaperAnalysis` is the primary read model returned by the analysis endpoint. Qdrant and Neo4j do not replace this relational record; they serve semantic retrieval and relationship traversal respectively.
 
@@ -240,11 +242,13 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 | `POST /chats/{id}/upload` | Bearer | Queues a single multipart PDF ingestion. |
 | `GET /chats/{id}/status` | Bearer + owner check | In-memory ingestion state. |
 | `POST /chats/{id}/analyze` | Bearer | Queues full analysis. |
-| `GET /chats/{id}/analysis-status` | Bearer + owner check | In-memory analysis state. |
+| `GET /chats/{id}/analysis-status` | Bearer + owner check | Analysis status plus persisted `stages` timings and LLM token usage. |
 | `GET /chats/{id}/analysis` | Bearer | Consolidated persisted analysis. |
 | `POST /chats/{id}/message` | Bearer | Complete QA JSON response. |
 | `POST /chats/{id}/stream` | Bearer | `text/event-stream`, events end in `[DONE]`. |
-| `GET /health` | No | PostgreSQL and Redis state only. |
+| `GET /health/live` | No | Process liveness probe (`200`). |
+| `GET /health/ready` | No | Readiness probe for PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) plus Groq/Tavily config state. |
+| `GET /health` | No | Aggregate component readiness payload (`200`). |
 
 ## 11. Deployment topology
 
@@ -263,10 +267,9 @@ For production, replace Compose credentials and volumes with managed or hardened
 
 ## 12. Operational constraints and technical debt
 
-1. Background jobs and their status dictionaries are process-local. Restarts lose state, and multi-worker/multi-instance API deployments cannot reliably report job status.
-2. Upload accepts PDFs sequentially from the UI and schedules per-upload background tasks. The current in-memory status tracking should be refactored to a durable job queue (Phase 5) before concurrent multi-user deployment.
-3. Qdrant and Neo4j connectivity are not included in `/health`, despite being required for important runtime paths.
-4. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
+1. Ingestion status dictionaries are process-local. Restarts lose ingestion progress, and multi-worker/multi-instance API deployments cannot reliably report job status without a shared job queue.
+2. Upload accepts PDFs sequentially from the UI and schedules per-upload background tasks. The current in-memory ingestion status tracking should be refactored to a durable job queue (Phase 5) before concurrent multi-user deployment.
+3. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
 
 ## 13. Supporting and non-runtime modules
 

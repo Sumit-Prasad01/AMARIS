@@ -85,12 +85,13 @@ async def _cleanup_failed_paper(db: AsyncSession, paper_id: str) -> None:
     """Remove pending PaperAnalysis row and partial vectors if ingestion fails."""
     try:
         await async_delete_by_paper(paper_id)
-    except Exception:
-        pass
+    except Exception as cleanup_err:
+        logger.warning(f"[INGEST] failed to clean vectors for {paper_id}: {cleanup_err}")
     try:
         await db.execute(delete(PaperAnalysis).where(PaperAnalysis.id == uuid_lib.UUID(paper_id)))
         await db.commit()
-    except Exception:
+    except Exception as db_err:
+        logger.warning(f"[INGEST] failed to remove DB row for {paper_id}: {db_err}")
         await db.rollback()
 
 

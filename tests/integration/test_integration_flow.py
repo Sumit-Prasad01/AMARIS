@@ -28,6 +28,7 @@ from src.research_intelligence_system.database.database import AsyncSessionLocal
 from src.research_intelligence_system.database.models import User
 from src.research_intelligence_system.database.paper_repository import (
     get_comparison,
+    get_latest_analysis_run_with_stages,
     get_literature_review,
     get_paper_analysis,
     get_snapshots,
@@ -230,6 +231,12 @@ async def test_ingest_orchestrator_and_neo4j_cleanup_with_fakes(monkeypatch) -> 
             assert await get_comparison(db, chat_id) is not None
             assert await get_literature_review(db, chat_id) is not None
             assert len(await get_snapshots(db, chat_id)) == 1
+            run_data = await get_latest_analysis_run_with_stages(db, chat_id)
+            assert run_data is not None
+            assert run_data["status"] == "complete"
+            assert run_data["duration_ms"] >= 0
+            assert len(run_data["stages"]) >= 8
+            assert any(s["total_tokens"] and s["total_tokens"] > 0 for s in run_data["stages"])
 
         neo = neo4j_service.Neo4jService()
         assert len(neo._run("MATCH (n {chat_id: $cid}) RETURN n", cid=chat_id)) > 0
