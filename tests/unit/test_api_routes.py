@@ -168,12 +168,16 @@ async def test_upload_validation_dedupe_and_status_ownership(monkeypatch, tmp_pa
             return SimpleNamespace(id=uuid.uuid4(), filename="dup.pdf")
         return None
 
-    async def _fake_ingest(*_args, **_kwargs):
-        return str(uuid.uuid4())
+    async def _fake_job(_db, chat_id, job_type, payload=None, paper_id=None):
+        return SimpleNamespace(id=uuid.uuid4(), chat_id=chat_id, job_type=job_type)
+
+    async def _fake_enqueue(*_args, **_kwargs):
+        return None
 
     monkeypatch.setattr(paper_router, "get_chat", _get_chat)
     monkeypatch.setattr(paper_router, "get_paper_by_hash", _get_by_hash)
-    monkeypatch.setattr(paper_router, "ingest_pdf", _fake_ingest)
+    monkeypatch.setattr(paper_router, "create_job", _fake_job)
+    monkeypatch.setattr(paper_router, "enqueue_job", _fake_enqueue)
     monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -309,8 +313,12 @@ async def test_request_id_header_and_analysis_status_stages(monkeypatch) -> None
     async def _db_with_session():
         yield _DummyAsyncSession()
 
+    async def _no_job(_db, _cid, _jt):
+        return None
+
     app.dependency_overrides[get_db] = _db_with_session
     monkeypatch.setattr(paper_router, "get_chat", _get)
+    monkeypatch.setattr(paper_router, "get_latest_job", _no_job)
     monkeypatch.setattr(paper_router, "get_latest_analysis_run_with_stages", _latest)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

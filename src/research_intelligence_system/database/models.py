@@ -3,9 +3,18 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import (
-    Boolean, Column, DateTime, Float,
-    ForeignKey, Index, Integer, JSON,
-    String, Text, func
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    String,
+    Text,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, relationship
@@ -329,4 +338,67 @@ class AnalysisStageRun(Base):
 
     __table_args__ = (
         Index("ix_stage_runs_run_started", "run_id", "started_at"),
+    )
+
+
+class Job(Base):
+    """Durable background job record for PDF ingestion and analysis pipelines."""
+
+    __tablename__ = "jobs"
+
+    id               = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    chat_id          = Column(UUID(as_uuid=True), ForeignKey("chats.id", ondelete="CASCADE"),
+                              nullable=False, index=True)
+    paper_id         = Column(UUID(as_uuid=True), nullable=True, index=True)
+    job_type         = Column(String(32), nullable=False)    # ingest | analyze
+    status           = Column(String(32), nullable=False, default="queued")
+    payload          = Column(JSON, default=dict)
+    error            = Column(Text, default="")
+    attempts         = Column(Integer, default=0, nullable=False)
+    cancel_requested = Column(Boolean, default=False, nullable=False)
+    worker_id        = Column(String(100), nullable=True)
+    heartbeat_at     = Column(DateTime(timezone=True), nullable=True)
+    created_at       = Column(DateTime(timezone=True), server_default=func.now())
+    started_at       = Column(DateTime(timezone=True), nullable=True)
+    finished_at      = Column(DateTime(timezone=True), nullable=True)
+
+    stages = relationship("JobStage", back_populates="job", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        Index("ix_jobs_chat_type_created", "chat_id", "job_type", "created_at"),
+        Index("ix_jobs_status_heartbeat", "status", "heartbeat_at"),
+        Index(
+            "ix_jobs_active_analyze_chat",
+            "chat_id",
+            unique=True,
+            postgresql_where=text("job_type = 'analyze' AND status IN ('queued', 'running')"),
+            sqlite_where=text("job_type = 'analyze' AND status IN ('queued', 'running')"),
+        ),
+    )
+
+
+class JobStage(Base):
+    """Idempotent checkpoint row per pipeline stage inside a Job."""
+
+    __tablename__ = "job_stages"
+
+    id             = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    job_id         = Column(UUID(as_uuid=True), ForeignKey("jobs.id", ondelete="CASCADE"),
+                            nullable=False, index=True)
+    chat_id        = Column(UUID(as_uuid=True), nullable=False, index=True)
+    paper_id       = Column(UUID(as_uuid=True), nullable=True, index=True)
+    stage          = Column(String(64), nullable=False)
+    status         = Column(String(32), nullable=False, default="running")
+    attempts       = Column(Integer, default=1, nullable=False)
+    error          = Column(Text, nullable=True)
+    output_pointer = Column(String(255), nullable=True)
+    duration_ms    = Column(Float, nullable=True)
+    started_at     = Column(DateTime(timezone=True), server_default=func.now())
+    finished_at    = Column(DateTime(timezone=True), nullable=True)
+
+    job = relationship("Job", back_populates="stages")
+
+    __table_args__ = (
+        Index("ix_job_stages_job_stage", "job_id", "stage"),
+        Index("ix_job_stages_chat_paper_stage", "chat_id", "paper_id", "stage", "status"),
     )

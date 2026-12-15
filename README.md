@@ -138,11 +138,16 @@ uv sync --frozen --group dev --inexact
 # or: python -m venv .venv && .\.venv\Scripts\Activate.ps1 && pip install -r requirements.txt
 ```
 
-Run the API and Streamlit UI locally from `.venv` in two terminals:
+Run the API, background worker, and Streamlit UI locally from `.venv` in separate terminals:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 uvicorn api.main:app --host 0.0.0.0 --port 8000
+```
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m src.research_intelligence_system.worker
 ```
 
 ```powershell
@@ -210,10 +215,11 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `POST` / `GET` | `/chats` | Create or list the current user's chats. |
 | `GET` | `/chats/{chat_id}/history` | Load persisted messages. |
 | `PATCH` / `DELETE` | `/chats/{chat_id}` | Rename or remove a chat. |
-| `POST` | `/chats/{chat_id}/upload` | Upload one PDF and queue ingestion. |
-| `GET` | `/chats/{chat_id}/status` | Read in-memory ingestion status. |
-| `POST` | `/chats/{chat_id}/analyze` | Start the background analysis pipeline. |
-| `GET` | `/chats/{chat_id}/analysis-status` | Read analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
+| `POST` | `/chats/{chat_id}/upload` | Upload one PDF cleanly via streaming and enqueue a durable `ingest` job. |
+| `GET` | `/chats/{chat_id}/status` | Read durable ingestion job status and uploaded paper IDs from PostgreSQL. |
+| `POST` | `/chats/{chat_id}/analyze` | Enqueue durable multi-agent analysis (`?resume=true&force=false`). |
+| `POST` | `/chats/{chat_id}/analysis/cancel` | Request cooperative cancellation between stages for an active analysis job. |
+| `GET` | `/chats/{chat_id}/analysis-status` | Read durable analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
 | `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper and cross-paper outputs. |
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer. |
 | `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer ending with `[DONE]`. |
@@ -223,10 +229,10 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 ## Storage and retention
 
-- **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, graph snapshots, and analysis stage observability (`analysis_runs`, `analysis_stage_runs`).
+- **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, graph snapshots, analysis stage observability (`analysis_runs`, `analysis_stage_runs`), and durable job checkpoints (`jobs`, `job_stages`).
 - **Qdrant:** chunk embeddings in the `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`; per-paper analysis filters by `chat_id` + `paper_id`, and QA supports optional `paper_ids` filtering.
 - **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
-- **Redis:** last 10 chat messages for 24 hours, 15-minute single-use UI restore sessions (`ua_hash`-bound), single-use refresh token records (`7` days), rate-limit/login-lockout counters, and JWT blocklist entries.
+- **Redis:** last 10 chat messages for 24 hours, 15-minute single-use UI restore sessions (`ua_hash`-bound), single-use refresh token records (`7` days), rate-limit/login-lockout counters, JWT blocklist entries, durable worker queue (`amaris:jobs`), job cancel signals, and shared Groq TPM/gap limiter (`groq:usage:*`, `groq:last_call`).
 - **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/` (sanitized names, `20` PDFs/chat cap, `250 MB`/user storage quota).
 - **Caches:** PDF parse cache (1 hour), BM25 cache (5 minutes), vector-search cache (60 seconds), reranker cache (5 minutes), and QA-answer cache (5 minutes).
 
@@ -248,8 +254,9 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 ## Known limitations
 
-- `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI and Streamlit locally in `.venv` against containerized backing services.
-- Ingestion statuses are still module-level dictionaries and are not shared across multiple API workers (full durable job queues are planned for Phase 5).
+- `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI, the background worker (`python -m src.research_intelligence_system.worker`), and Streamlit locally in `.venv` against containerized backing services.
+- Note: the durable worker uses native `redis.asyncio` + PostgreSQL directly (preserving `worker.ingest_paper` / `worker.run_analysis` entrypoints) rather than adding `arq`, because `arq 0.28.0` pins `redis<6` while the environment uses `redis 8.x`.
+- Process-local caches (BM25, vector-search, reranker, QA-answer cache) remain per API process.
 - There is no GitHub Actions CI workflow configured yet beyond `.github/workflows/.gitkeep`.
 
 ## Documentation and research utilities

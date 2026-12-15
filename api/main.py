@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sys
 import time
@@ -40,9 +41,11 @@ async def lifespan(app: FastAPI):
     logger.info("Starting up …")
     await init_db()
     await get_redis()
-    # pre-warm embedding model
-    from src.research_intelligence_system.rag.vector_store import _store
-    asyncio.get_event_loop().run_in_executor(None, lambda: _store.embeddings)
+    # API stays lightweight by default so the separate worker holds GPU models once.
+    if os.getenv("AMARIS_API_PREWARM_EMBEDDINGS") == "1" and os.getenv("AMARIS_DISABLE_PREWARM") != "1":
+        from src.research_intelligence_system.rag.vector_store import _store
+
+        asyncio.get_event_loop().run_in_executor(None, lambda: _store.embeddings)
     logger.info("Ready.")
     yield
     logger.info("Shutting down.")

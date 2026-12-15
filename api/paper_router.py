@@ -9,15 +9,14 @@ GET  /chats/{chat_id}/analysis
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import os
 import re
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import aiofiles
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +29,14 @@ from src.research_intelligence_system.constants import (
 )
 from src.research_intelligence_system.database.chat_repository import get_chat, get_user_chats
 from src.research_intelligence_system.database.database import get_db
+from src.research_intelligence_system.database.job_repository import (
+    ConcurrentAnalysisError,
+    create_job,
+    get_active_job,
+    get_jobs_for_chat,
+    get_latest_job,
+    request_job_cancel,
+)
 from src.research_intelligence_system.database.paper_repository import (
     get_comparison,
     get_latest_analysis_run_with_stages,
@@ -37,114 +44,20 @@ from src.research_intelligence_system.database.paper_repository import (
     get_paper_analyses,
     get_paper_by_hash,
 )
-from src.research_intelligence_system.pipeline.paper_processing_pipeline import ingest_pdf
 from src.research_intelligence_system.utils.logger import get_logger
-from src.research_intelligence_system.utils.observability import chat_id_var, paper_id_var
+from src.research_intelligence_system.utils.observability import chat_id_var
+from src.research_intelligence_system.worker import enqueue_job, signal_job_cancel
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["papers"])
 
-# ── In-memory status stores ───────────────────────────────────────────────────
-# Replaced by durable jobs in Phase 5; kept process-local until then.
-_ingest_status: Dict[str, Dict] = {}
-_analysis_status: Dict[str, Dict] = {}
-
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-def _set_ingest(
-    chat_id: str,
-    status: str,
-    paper_ids: Optional[List[str]] = None,
-    error: Optional[str] = None,
-    in_flight: int = 0,
-) -> None:
-    _ingest_status[chat_id] = {
-        "status": status,
-        "paper_ids": list(paper_ids) if paper_ids is not None else [],
-        "error": error,
-        "in_flight": in_flight,
-    }
-
-
-def _set_analysis(chat_id: str, status: str, error: Optional[str] = None) -> None:
-    _analysis_status[chat_id] = {"status": status, "error": error}
-
-
-# ── Background tasks ──────────────────────────────────────────────────────────
-async def _run_ingest(
-    chat_id: str,
-    file_path: str,
-    source_filename: Optional[str] = None,
-) -> None:
-    """Ingest a single PDF -> PaperAnalysis (pending) -> Qdrant."""
-    from src.research_intelligence_system.database.database import AsyncSessionLocal
-
-    chat_id_var.set(chat_id)
-    logger.info(f"[INGEST] starting chat_id={chat_id} file={file_path}")
-    try:
-        async with AsyncSessionLocal() as db:
-            paper_id = await ingest_pdf(
-                chat_id,
-                file_path,
-                db=db,
-                source_filename=source_filename,
-            )
-        if paper_id:
-            paper_id_var.set(paper_id)
-
-        state = _ingest_status.get(chat_id, {})
-        existing_ids = list(state.get("paper_ids", []))
-        if paper_id and paper_id not in existing_ids:
-            existing_ids.append(paper_id)
-        remaining = max(0, int(state.get("in_flight", 1)) - 1)
-        next_status = "processing" if remaining > 0 else ("ready" if existing_ids else "failed")
-        _set_ingest(
-            chat_id,
-            next_status,
-            paper_ids=existing_ids,
-            error=state.get("error"),
-            in_flight=remaining,
-        )
-        logger.info(f"[INGEST] ready chat_id={chat_id} paper_id={paper_id}")
-
-    except Exception as e:
-        logger.error(f"[INGEST] failed: {e}", exc_info=True)
-        state = _ingest_status.get(chat_id, {})
-        existing_ids = list(state.get("paper_ids", []))
-        remaining = max(0, int(state.get("in_flight", 1)) - 1)
-        next_status = "processing" if remaining > 0 else "failed"
-        _set_ingest(
-            chat_id,
-            next_status,
-            paper_ids=existing_ids,
-            error=str(e),
-            in_flight=remaining,
-        )
-
-
-async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None:
-    """Run full multi-agent analysis pipeline on uploaded papers."""
-    from src.research_intelligence_system.agents.orchestrator_agent import OrchestratorAgent
-    from src.research_intelligence_system.database.database import AsyncSessionLocal
-
-    chat_id_var.set(chat_id)
-    _set_analysis(chat_id, "running")
-    logger.info(f"[ANALYSIS] starting chat_id={chat_id} papers={paper_ids}")
-
-    try:
-        async with AsyncSessionLocal() as db:
-            orchestrator = OrchestratorAgent(llm_id=llm_id)
-            await orchestrator.run_full_analysis(
-                chat_id=chat_id,
-                paper_ids=paper_ids,
-                db=db,
-            )
-        _set_analysis(chat_id, "complete")
-        logger.info(f"[ANALYSIS] complete chat_id={chat_id}")
-
-    except Exception as e:
-        logger.error(f"[ANALYSIS] failed: {e}", exc_info=True)
-        _set_analysis(chat_id, "failed", error=str(e))
+_ANALYSIS_STATUS_MAP = {
+    "queued": "running",
+    "running": "running",
+    "succeeded": "complete",
+    "failed": "failed",
+    "cancelled": "failed",
+}
 
 
 def _sanitize_filename(raw_name: str) -> str:
@@ -265,21 +178,15 @@ async def upload_pdf(
                 pass
         raise
 
-    logger.info(f"[INGEST] chat_id={chat_id} path={file_path}")
-
-    prev = _ingest_status.get(chat_id, {})
-    _set_ingest(
-        chat_id,
-        "processing",
-        paper_ids=prev.get("paper_ids", []),
-        error=None,
-        in_flight=int(prev.get("in_flight", 0)) + 1,
+    logger.info(f"[INGEST] queuing durable job chat_id={chat_id} path={file_path}")
+    job = await create_job(
+        db,
+        chat_id=chat_id,
+        job_type="ingest",
+        payload={"file_path": file_path, "source_filename": orig_name},
     )
-
-    asyncio.get_running_loop().create_task(
-        _run_ingest(chat_id, file_path, source_filename=orig_name)
-    )
-    return {"status": "processing", "filename": safe_name}
+    await enqueue_job(str(job.id), "ingest")
+    return {"status": "processing", "filename": safe_name, "job_id": str(job.id)}
 
 
 @router.get("/{chat_id}/status")
@@ -292,40 +199,106 @@ async def ingest_status(
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
-    state = _ingest_status.get(chat_id)
-    if not state:
-        return {"status": "unknown", "paper_ids": [], "error": None}
+
+    jobs = await get_jobs_for_chat(db, chat_id, job_type="ingest") if db is not None else []
+    analyses = await get_paper_analyses(db, chat_id) if db is not None else []
+    paper_ids = [str(a.id) for a in analyses]
+    for j in jobs:
+        if j.paper_id and str(j.paper_id) not in paper_ids:
+            paper_ids.append(str(j.paper_id))
+
+    if any(j.status in ("queued", "running") for j in jobs):
+        mapped = "processing"
+    elif paper_ids or (jobs and jobs[0].status == "succeeded"):
+        mapped = "ready"
+    elif jobs and jobs[0].status in ("failed", "cancelled"):
+        mapped = "failed"
+    else:
+        mapped = "unknown"
+
+    latest = jobs[0] if jobs else None
     return {
-        "status": state.get("status", "unknown"),
-        "paper_ids": state.get("paper_ids", []),
-        "error": state.get("error"),
+        "status": mapped,
+        "paper_ids": paper_ids,
+        "error": (latest.error or None) if latest else None,
+        "job_id": str(latest.id) if latest else None,
     }
 
 
 @router.post("/{chat_id}/analyze")
 async def trigger_analysis(
     chat_id: str,
+    resume: bool = Query(default=True),
+    force: bool = Query(default=False),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Trigger full multi-agent analysis. Called when user clicks 'Run Analysis'."""
+    """Queue durable multi-agent analysis pipeline on uploaded papers."""
     chat_id_var.set(chat_id)
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
 
-    status = _ingest_status.get(chat_id, {})
-    if status.get("in_flight", 0) > 0 or status.get("status") == "processing":
+    active_ingest = await get_active_job(db, chat_id, "ingest")
+    if active_ingest is not None:
         raise HTTPException(400, "PDF still processing — please wait.")
 
     analyses = await get_paper_analyses(db, chat_id)
-    paper_ids = [str(a.id) for a in analyses] or status.get("paper_ids", [])
-
+    paper_ids = [str(a.id) for a in analyses]
     if not paper_ids:
         raise HTTPException(400, "No papers found. Upload a PDF first.")
 
-    asyncio.get_running_loop().create_task(_run_analysis(chat_id, paper_ids, chat.llm_id))
-    return {"status": "running", "paper_count": len(paper_ids)}
+    existing_analyze = await get_active_job(db, chat_id, "analyze")
+    if existing_analyze is not None:
+        raise HTTPException(409, "An analysis job is already running for this chat.")
+
+    effective_resume = False if force else resume
+    try:
+        job = await create_job(
+            db,
+            chat_id=chat_id,
+            job_type="analyze",
+            payload={
+                "paper_ids": paper_ids,
+                "llm_id": chat.llm_id,
+                "resume": effective_resume,
+                "force": force,
+            },
+        )
+    except ConcurrentAnalysisError as exc:
+        raise HTTPException(409, str(exc))
+
+    await enqueue_job(str(job.id), "analyze")
+    return {
+        "status": "running",
+        "paper_count": len(paper_ids),
+        "job_id": str(job.id),
+        "resume": effective_resume,
+        "force": force,
+    }
+
+
+@router.post("/{chat_id}/analysis/cancel")
+async def cancel_analysis(
+    chat_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Request cooperative cancellation of an active analyze job."""
+    chat_id_var.set(chat_id)
+    chat = await get_chat(db, chat_id, user["sub"])
+    if not chat:
+        raise HTTPException(404, "Chat not found.")
+
+    job = await request_job_cancel(db, chat_id)
+    if not job:
+        raise HTTPException(404, "No active analysis job to cancel.")
+
+    await signal_job_cancel(str(job.id))
+    return {
+        "status": "cancelling" if job.status == "running" else job.status,
+        "job_id": str(job.id),
+    }
 
 
 @router.get("/{chat_id}/analysis-status")
@@ -339,14 +312,34 @@ async def analysis_status(
     if not chat:
         raise HTTPException(404, "Chat not found.")
 
-    mem_state = _analysis_status.get(chat_id)
+    latest_job = await get_latest_job(db, chat_id, "analyze") if db is not None else None
     run_data = await get_latest_analysis_run_with_stages(db, chat_id) if db is not None else None
 
-    if mem_state:
-        resp = {
-            "status": mem_state.get("status", "not_started"),
-            "error": mem_state.get("error"),
-            "stages": run_data["stages"] if run_data else [],
+    if latest_job is not None:
+        mapped_status = _ANALYSIS_STATUS_MAP.get(latest_job.status, latest_job.status)
+        if run_data and run_data.get("stages"):
+            stages = run_data["stages"]
+        else:
+            stages = [
+                {
+                    "stage": s.stage,
+                    "paper_id": str(s.paper_id) if s.paper_id else None,
+                    "status": s.status,
+                    "duration_ms": s.duration_ms,
+                    "error": s.error,
+                    "output_pointer": s.output_pointer,
+                    "attempts": s.attempts,
+                    "started_at": s.started_at.isoformat() if s.started_at else None,
+                    "finished_at": s.finished_at.isoformat() if s.finished_at else None,
+                }
+                for s in (latest_job.stages or [])
+            ]
+        resp: Dict[str, object] = {
+            "status": mapped_status,
+            "job_status": latest_job.status,
+            "job_id": str(latest_job.id),
+            "error": latest_job.error or (run_data["error"] if run_data else None) or None,
+            "stages": stages,
         }
         if run_data:
             resp["run_id"] = run_data["run_id"]

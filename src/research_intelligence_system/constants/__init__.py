@@ -10,6 +10,9 @@ MAX_MB              = 50
 MAX_FILES_PER_CHAT  = 20
 MAX_USER_STORAGE_MB = 250
 MAX_PDF_PAGES       = 300
+WORKER_CONCURRENCY  = 1
+JOB_STALE_SECONDS   = 180
+JOB_HEARTBEAT_SEC   = 15
 LLM_OPTIONS = [
     "llama-3.1-8b-instant",
     "llama-3.3-70b-versatile",

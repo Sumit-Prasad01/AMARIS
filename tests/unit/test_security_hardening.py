@@ -173,8 +173,11 @@ async def test_upload_sanitization_streaming_limit_and_quotas(monkeypatch, tmp_p
     async def _no_hash(_db, _cid, _h):
         return None
 
-    async def _noop_ingest(*_a, **_kw):
-        return str(uuid.uuid4())
+    async def _create_job(_db, chat_id, job_type, payload=None, paper_id=None):
+        return SimpleNamespace(id=uuid.uuid4(), chat_id=chat_id, job_type=job_type)
+
+    async def _noop_enqueue(*_a, **_kw):
+        return None
 
     analyses_state = {"items": []}
 
@@ -186,7 +189,8 @@ async def test_upload_sanitization_streaming_limit_and_quotas(monkeypatch, tmp_p
 
     monkeypatch.setattr(paper_router, "get_chat", _get_chat)
     monkeypatch.setattr(paper_router, "get_paper_by_hash", _no_hash)
-    monkeypatch.setattr(paper_router, "ingest_pdf", _noop_ingest)
+    monkeypatch.setattr(paper_router, "create_job", _create_job)
+    monkeypatch.setattr(paper_router, "enqueue_job", _noop_enqueue)
     monkeypatch.setattr(paper_router, "get_paper_analyses", _get_analyses)
     monkeypatch.setattr(paper_router, "get_user_chats", _get_chats)
     monkeypatch.setattr(paper_router, "BASE_DIR", str(tmp_path))

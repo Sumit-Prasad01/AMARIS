@@ -225,6 +225,8 @@ The retriever filters Qdrant by `metadata.chat_id`, creates a per-chat BM25 inde
 | `graph_snapshots` | Ordered graph/gap evolution metrics and snapshot JSON. |
 | `analysis_runs` | Per-run status, total duration (`duration_ms`), LLM ID, timestamps, and error summary. |
 | `analysis_stage_runs` | Per-stage status, `duration_ms`, `model_name`, `input_tokens`, `output_tokens`, `total_tokens`, and error detail. |
+| `jobs` | Durable `ingest`/`analyze` job records, worker heartbeat, cancellation flag, and partial unique index preventing concurrent analyses per chat. |
+| `job_stages` | Idempotent per-stage checkpoint records (`succeeded`, `failed`, `skipped`, output pointer) used for resume. |
 
 `PaperAnalysis` is the primary read model returned by the analysis endpoint. Qdrant and Neo4j do not replace this relational record; they serve semantic retrieval and relationship traversal respectively.
 
@@ -240,10 +242,11 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 | `GET/DELETE /auth/session/{id}` | No | Single-use UA-bound restore (`id` redacted from access logs) or delete session data. |
 | `POST/GET /chats` | Bearer | Creates/lists owned chats. |
 | `GET/PATCH/DELETE /chats/{id}` variants | Bearer | History, rename, deletion routes validate chat owner. |
-| `POST /chats/{id}/upload` | Bearer | Queues a single multipart PDF ingestion. |
-| `GET /chats/{id}/status` | Bearer + owner check | In-memory ingestion state. |
-| `POST /chats/{id}/analyze` | Bearer | Queues full analysis. |
-| `GET /chats/{id}/analysis-status` | Bearer + owner check | Analysis status plus persisted `stages` timings and LLM token usage. |
+| `POST /chats/{id}/upload` | Bearer | Streams PDF safely and enqueues a durable `ingest` job. |
+| `GET /chats/{id}/status` | Bearer + owner check | Durable ingestion job state from PostgreSQL. |
+| `POST /chats/{id}/analyze` | Bearer | Enqueues durable analysis (`?resume=true&force=false`; `409` if already active). |
+| `POST /chats/{id}/analysis/cancel` | Bearer | Cooperative cancellation signal between pipeline stages. |
+| `GET /chats/{id}/analysis-status` | Bearer + owner check | Mapped durable job status plus persisted `stages` timings and LLM token usage. |
 | `GET /chats/{id}/analysis` | Bearer | Consolidated persisted analysis. |
 | `POST /chats/{id}/message` | Bearer | Complete QA JSON response. |
 | `POST /chats/{id}/stream` | Bearer | `text/event-stream`, events end in `[DONE]`. |
@@ -253,24 +256,24 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 
 ## 11. Deployment topology
 
-`docker-compose.yml` defines the four stateful backing services (Qdrant, PostgreSQL 17, Redis 8.4, and Neo4j 5.26 Community) with health checks and named volumes. The FastAPI API and Streamlit UI run locally from `.venv` so local models can use the host GPU directly.
+`docker-compose.yml` defines the four stateful backing services (Qdrant, PostgreSQL 17, Redis 8.4, and Neo4j 5.26 Community) with health checks and named volumes. The FastAPI API, durable async worker (`src/research_intelligence_system/worker.py`, built directly on `redis.asyncio` + PostgreSQL instead of `arq` to keep `redis 8.x` compatibility and minimal dependencies), and Streamlit UI run locally from `.venv` so GPU models only load in the worker/local runtime.
 
 ```text
-Browser -> Streamlit :8501 -> FastAPI :8000
-                                  |-> PostgreSQL :5432
-                                  |-> Redis :6379
-                                  |-> Qdrant :6333
-                                  |-> Neo4j Bolt :7687
-                                  |-> Groq / Tavily / arXiv over HTTPS
+Browser -> Streamlit :8501 -> FastAPI :8000 -> Redis Queue -> Local Worker (.venv GPU)
+                                  |                                   |
+                                  +-> PostgreSQL :5432 <--------------+
+                                  +-> Redis :6379      <--------------+ (shared Groq TPM limiter)
+                                  +-> Qdrant :6333     <--------------+
+                                  +-> Neo4j Bolt :7687 <--------------+
+                                  +-> Groq / Tavily / arXiv over HTTPS
 ```
 
-For production, replace Compose credentials and volumes with managed or hardened equivalents; terminate TLS in front of both applications; move background state/jobs out of process; ensure all services are observable; and run only dependencies verified in a locked environment.
+For production, replace Compose credentials and volumes with managed or hardened equivalents; terminate TLS in front of both applications; ensure all services are observable; and run only dependencies verified in a locked environment.
 
 ## 12. Operational constraints and technical debt
 
-1. Ingestion status dictionaries are process-local. Restarts lose ingestion progress, and multi-worker/multi-instance API deployments cannot reliably report job status without a shared job queue.
-2. Upload accepts PDFs sequentially from the UI and schedules per-upload background tasks. The current in-memory ingestion status tracking should be refactored to a durable job queue (Phase 5) before concurrent multi-user deployment.
-3. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
+1. Remaining in-memory caches (BM25, vector-search, reranker, QA-answer cache) are per-process caches; invalidation does not broadcast across multiple API workers.
+2. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
 
 ## 13. Supporting and non-runtime modules
 

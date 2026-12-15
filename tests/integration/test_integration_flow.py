@@ -26,6 +26,13 @@ from src.research_intelligence_system.core import groq_limiter
 from src.research_intelligence_system.database.chat_repository import create_chat, delete_chat
 from src.research_intelligence_system.database.database import AsyncSessionLocal, engine
 from src.research_intelligence_system.database.models import User
+from src.research_intelligence_system.database.job_repository import (
+    ConcurrentAnalysisError,
+    create_job,
+    get_completed_stage_keys,
+    get_job,
+    recover_stale_jobs,
+)
 from src.research_intelligence_system.database.paper_repository import (
     get_comparison,
     get_latest_analysis_run_with_stages,
@@ -237,6 +244,42 @@ async def test_ingest_orchestrator_and_neo4j_cleanup_with_fakes(monkeypatch) -> 
             assert run_data["duration_ms"] >= 0
             assert len(run_data["stages"]) >= 8
             assert any(s["total_tokens"] and s["total_tokens"] > 0 for s in run_data["stages"])
+
+            # Durable job lifecycle + partial unique index + checkpoint resume
+            j1 = await create_job(
+                db,
+                chat_id=chat_id,
+                job_type="analyze",
+                payload={"paper_ids": [p1], "llm_id": "llama-3.3-70b-versatile", "resume": True},
+            )
+            j1_id = str(j1.id)
+            with pytest.raises(ConcurrentAnalysisError):
+                await create_job(
+                    db,
+                    chat_id=chat_id,
+                    job_type="analyze",
+                    payload={"paper_ids": [p1]},
+                )
+
+            from src.research_intelligence_system import worker
+
+            res_worker = await worker.run_analysis(j1_id, worker_id="int-worker-1")
+            assert res_worker["status"] == "succeeded"
+            done_job = await get_job(db, j1_id)
+            assert done_job is not None and done_job.status == "succeeded"
+            completed = await get_completed_stage_keys(db, chat_id)
+            assert (p1, "entity_extraction") in completed
+
+            # Stale job recovery on simulated crashed worker
+            j_stale = await create_job(db, chat_id=chat_id, job_type="ingest", payload={})
+            j_stale_id = str(j_stale.id)
+            from src.research_intelligence_system.database.job_repository import claim_job_running
+
+            await claim_job_running(db, j_stale_id, "dead-worker")
+            recovered = await recover_stale_jobs(db, stale_after_seconds=0)
+            assert recovered >= 1
+            recovered_row = await get_job(db, j_stale_id)
+            assert recovered_row is not None and recovered_row.status == "failed"
 
         neo = neo4j_service.Neo4jService()
         assert len(neo._run("MATCH (n {chat_id: $cid}) RETURN n", cid=chat_id)) > 0

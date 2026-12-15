@@ -241,10 +241,16 @@ class FakeRedis:
     def __init__(self) -> None:
         self.kv: Dict[str, str] = {}
         self.lists: Dict[str, List[str]] = {}
+        self.zsets: Dict[str, Dict[str, float]] = {}
         self.ttls: Dict[str, int] = {}
 
     async def ping(self) -> bool:
         return True
+
+    async def set(self, key: str, value: str, ex: Optional[int] = None) -> None:
+        self.kv[key] = value
+        if ex is not None:
+            self.ttls[key] = ex
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.kv[key] = value
@@ -264,7 +270,7 @@ class FakeRedis:
         return val
 
     async def expire(self, key: str, ttl: int) -> bool:
-        if key in self.kv or key in self.lists:
+        if key in self.kv or key in self.lists or key in self.zsets:
             self.ttls[key] = ttl
             return True
         return False
@@ -273,12 +279,83 @@ class FakeRedis:
         return self.ttls.get(key, -1)
 
     async def exists(self, key: str) -> int:
-        return 1 if key in self.kv or key in self.lists else 0
+        return 1 if key in self.kv or key in self.lists or key in self.zsets else 0
 
     async def delete(self, key: str) -> None:
         self.kv.pop(key, None)
         self.lists.pop(key, None)
+        self.zsets.pop(key, None)
         self.ttls.pop(key, None)
+
+    async def rpush(self, key: str, *values: str) -> int:
+        lst = self.lists.setdefault(key, [])
+        lst.extend(values)
+        return len(lst)
+
+    async def lpop(self, key: str) -> Optional[str]:
+        lst = self.lists.get(key, [])
+        return lst.pop(0) if lst else None
+
+    async def blmove(
+        self,
+        first_list: str,
+        second_list: str,
+        timeout: float = 0,
+        src: str = "LEFT",
+        dest: str = "RIGHT",
+    ) -> Optional[str]:
+        lst = self.lists.get(first_list, [])
+        if not lst:
+            return None
+        item = lst.pop(0) if src.upper() == "LEFT" else lst.pop(-1)
+        dst = self.lists.setdefault(second_list, [])
+        if dest.upper() == "LEFT":
+            dst.insert(0, item)
+        else:
+            dst.append(item)
+        return item
+
+    async def lrem(self, key: str, _count: int, value: str) -> int:
+        lst = self.lists.get(key, [])
+        if value in lst:
+            lst.remove(value)
+            return 1
+        return 0
+
+    async def zadd(self, key: str, mapping: Dict[str, float]) -> int:
+        zs = self.zsets.setdefault(key, {})
+        added = 0
+        for member, score in mapping.items():
+            if member not in zs:
+                added += 1
+            zs[member] = float(score)
+        return added
+
+    async def zremrangebyscore(self, key: str, min_score: float, max_score: float) -> int:
+        zs = self.zsets.get(key, {})
+        drop = [m for m, s in zs.items() if min_score <= s <= max_score]
+        for m in drop:
+            del zs[m]
+        return len(drop)
+
+    async def zrange(
+        self, key: str, start: int, end: int, withscores: bool = False
+    ) -> List[Any]:
+        zs = self.zsets.get(key, {})
+        ordered = sorted(zs.items(), key=lambda kv: kv[1])
+        slice_end = None if end == -1 else end + 1
+        sliced = ordered[start:slice_end]
+        return sliced if withscores else [m for m, _ in sliced]
+
+    async def zrangebyscore(
+        self, key: str, min_score: float, max_score: float, withscores: bool = False
+    ) -> List[Any]:
+        zs = self.zsets.get(key, {})
+        ordered = sorted(
+            ((m, s) for m, s in zs.items() if min_score <= s <= max_score),
+            key=lambda kv: kv[1],
+        )
+        return ordered if withscores else [m for m, _ in ordered]
 
     async def lrange(self, key: str, start: int, end: int) -> List[str]:
         items = self.lists.get(key, [])

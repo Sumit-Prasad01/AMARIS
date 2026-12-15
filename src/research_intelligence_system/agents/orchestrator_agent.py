@@ -44,8 +44,9 @@ Cross-paper (sequential):
 from __future__ import annotations
 
 import asyncio
+import random
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypedDict, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, TypedDict, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -62,11 +63,19 @@ from src.research_intelligence_system.agents.literature_review_agent import Lite
 from src.research_intelligence_system.agents.summarizer_agent import SummarizerAgent
 from src.research_intelligence_system.constants import COLLECTION_NAME
 from src.research_intelligence_system.core.groq_limiter import notify_groq_complete
+from src.research_intelligence_system.database.job_repository import (
+    create_job_stage,
+    finish_job_stage,
+    get_completed_stage_keys,
+    is_job_cancelled,
+)
 from src.research_intelligence_system.database.paper_repository import (
     create_analysis_run,
     create_stage_run,
     finish_analysis_run,
     finish_stage_run,
+    get_comparison,
+    get_literature_review,
     get_paper_analyses,
     get_paper_analysis,
     save_comparison,
@@ -98,6 +107,59 @@ from qdrant_client.models import FieldCondition, Filter, MatchValue
 
 logger = get_logger(__name__)
 _T = TypeVar("_T")
+
+
+class JobCancelledError(RuntimeError):
+    """Raised cleanly between stages when a user cancels an active analysis job."""
+
+
+_TRANSIENT_MARKERS = (
+    "429",
+    "rate limit",
+    "too many requests",
+    "timeout",
+    "timed out",
+    "temporarily unavailable",
+    "502",
+    "503",
+    "504",
+    "connection reset",
+    "connection aborted",
+    "connection refused",
+)
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    """Return True only for retryable transient network/rate-limit errors."""
+    if isinstance(exc, (JobCancelledError, ValueError, TypeError, KeyError)):
+        return False
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError)):
+        return True
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _TRANSIENT_MARKERS)
+
+
+async def _retry_transient(
+    fn: Callable[[], Awaitable[_T]],
+    stage: str,
+    max_attempts: int = 3,
+    base_delay: float = 0.5,
+) -> Tuple[_T, int]:
+    """Run an async stage callable with bounded exponential backoff on transient errors."""
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return await fn(), attempt
+        except Exception as exc:
+            if attempt >= max_attempts or not _is_transient_error(exc):
+                raise
+            delay = min(8.0, base_delay * (2 ** (attempt - 1))) + random.uniform(0.05, 0.25)
+            logger.warning(
+                f"[ORCHESTRATOR] transient failure stage={stage} attempt={attempt}/{max_attempts} "
+                f"retrying in {delay:.2f}s: {exc}"
+            )
+            await asyncio.sleep(delay)
 
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -173,6 +235,30 @@ async def _fetch_similar_papers(
         return []
 
 
+async def _check_cancelled(
+    db: Optional[AsyncSession],
+    db_lock: asyncio.Lock,
+    job_id: Optional[str],
+) -> bool:
+    if not job_id:
+        return False
+    try:
+        from src.research_intelligence_system.services.redis_service import get_redis
+
+        r = await get_redis()
+        if await r.exists(f"job:cancel:{job_id}"):
+            return True
+    except Exception:
+        pass
+    if db is not None:
+        try:
+            async with db_lock:
+                return await is_job_cancelled(db, job_id)
+        except Exception:
+            return False
+    return False
+
+
 # ── Per-paper pipeline ────────────────────────────────────────────────────────
 async def _execute_tracked_stage(
     db: Optional[AsyncSession],
@@ -184,8 +270,37 @@ async def _execute_tracked_stage(
     paper_id: Optional[str] = None,
     non_fatal: bool = False,
     default: Any = None,
+    job_id: Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
+    skip_value: Optional[Callable[[], Awaitable[Any]]] = None,
+    output_pointer: Optional[str] = None,
+    retry_on_transient: bool = True,
 ) -> Any:
-    """Execute one pipeline stage, persisting duration, status, model, and token usage."""
+    """Execute one pipeline stage with checkpoint resume, transient retries, and cancel checks."""
+    if await _check_cancelled(db, db_lock, job_id):
+        raise JobCancelledError(f"Job cancelled before stage '{stage}'.")
+
+    if completed_keys is not None and (paper_id, stage) in completed_keys:
+        logger.info(f"[ORCHESTRATOR] skipping completed stage={stage} paper_id={paper_id}")
+        if job_id and db is not None:
+            try:
+                async with db_lock:
+                    await create_job_stage(
+                        db,
+                        job_id=job_id,
+                        chat_id=chat_id,
+                        stage=stage,
+                        paper_id=paper_id,
+                        status="skipped",
+                        attempts=0,
+                        output_pointer=output_pointer,
+                    )
+            except Exception as track_err:
+                logger.warning(f"[JOB STAGE] skip record failed ({stage}): {track_err}")
+        if skip_value is not None:
+            return await skip_value()
+        return default
+
     stage_row_id: Optional[str] = None
     if run_id and db is not None:
         try:
@@ -195,16 +310,39 @@ async def _execute_tracked_stage(
         except Exception as track_err:
             logger.warning(f"[OBSERVABILITY] create_stage_run failed ({stage}): {track_err}")
 
+    job_stage_id: Optional[str] = None
+    if job_id and db is not None:
+        try:
+            async with db_lock:
+                js = await create_job_stage(
+                    db,
+                    job_id=job_id,
+                    chat_id=chat_id,
+                    stage=stage,
+                    paper_id=paper_id,
+                    status="running",
+                )
+                job_stage_id = str(js.id)
+        except Exception as track_err:
+            logger.warning(f"[JOB STAGE] create_job_stage failed ({stage}): {track_err}")
+
     usage_tok = begin_stage_usage()
     t0 = time.monotonic()
     stage_status = "complete"
+    job_stage_status = "succeeded"
     stage_error: Optional[str] = None
+    attempts_used = 1
     try:
-        return await fn()
+        if retry_on_transient:
+            result, attempts_used = await _retry_transient(fn, stage=stage)
+        else:
+            result = await fn()
+        return result
     except Exception as exc:
         stage_status = "failed"
+        job_stage_status = "failed"
         stage_error = str(exc)
-        if non_fatal:
+        if non_fatal and not isinstance(exc, JobCancelledError):
             logger.warning(f"[ORCHESTRATOR] {stage} failed (non-fatal): {exc}")
             return default
         raise
@@ -229,6 +367,20 @@ async def _execute_tracked_stage(
                 logger.warning(
                     f"[OBSERVABILITY] finish_stage_run failed ({stage}): {track_err}"
                 )
+        if job_stage_id and db is not None:
+            try:
+                async with db_lock:
+                    await finish_job_stage(
+                        db,
+                        stage_id=job_stage_id,
+                        status=job_stage_status,
+                        duration_ms=duration_ms,
+                        attempts=attempts_used,
+                        output_pointer=output_pointer if job_stage_status == "succeeded" else None,
+                        error=stage_error,
+                    )
+            except Exception as track_err:
+                logger.warning(f"[JOB STAGE] finish_job_stage failed ({stage}): {track_err}")
 
 
 async def _run_single_paper(
@@ -238,6 +390,8 @@ async def _run_single_paper(
     db:       AsyncSession,
     run_id:   Optional[str] = None,
     db_lock:  Optional[asyncio.Lock] = None,
+    job_id:   Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> Dict[str, Any]:
     """
     Full per-paper agent pipeline (Stages 3–9c).
@@ -271,6 +425,11 @@ async def _run_single_paper(
 
         chunks = list(sections_text.values())
 
+        async def _reload_paper():
+            async with lock:
+                refreshed = await get_paper_analysis(db, paper_id)
+            return refreshed or paper
+
         # ── Stage 3: Entity Extraction ────────────────────────────────────────
         async def _stage_extraction() -> Dict[str, Any]:
             logger.info(f"[ORCHESTRATOR] extraction paper_id={paper_id}")
@@ -292,7 +451,12 @@ async def _run_single_paper(
             return ext
 
         entities = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "entity_extraction", _stage_extraction, paper_id=paper_id
+            db, lock, run_id, chat_id, "entity_extraction", _stage_extraction,
+            paper_id=paper_id,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=lambda: _async_get_attr(_reload_paper(), "entities", {}),
+            output_pointer=f"paper_analyses:{paper_id}:entities",
         )
 
         # ── Stage 4: Two-stage Summarization ─────────────────────────────────
@@ -313,7 +477,12 @@ async def _run_single_paper(
             return sums
 
         summaries = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "summarization", _stage_summarization, paper_id=paper_id
+            db, lock, run_id, chat_id, "summarization", _stage_summarization,
+            paper_id=paper_id,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=lambda: _async_get_attr(_reload_paper(), "summaries", {}),
+            output_pointer=f"paper_analyses:{paper_id}:summaries",
         )
 
         # ── Stage 5: Critic Self-reflection ───────────────────────────────────
@@ -342,8 +511,22 @@ async def _run_single_paper(
             )
             return res
 
+        async def _skip_critic() -> Dict[str, Any]:
+            p = await _reload_paper()
+            return {
+                "refined_summary": p.refined_summary or summaries.get("comprehensive", ""),
+                "quality_score": float(p.quality_score or 0.0),
+                "missing_entities": list(p.missing_entities or []),
+                "critic_validated": bool(p.critic_validated),
+            }
+
         critic_result = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "critic", _stage_critic, paper_id=paper_id
+            db, lock, run_id, chat_id, "critic", _stage_critic,
+            paper_id=paper_id,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=_skip_critic,
+            output_pointer=f"paper_analyses:{paper_id}:refined_summary",
         )
 
         # ── Stage 5b: Hallucination Detection ────────────────────────────────
@@ -379,6 +562,9 @@ async def _run_single_paper(
             _stage_hallucination,
             paper_id=paper_id,
             non_fatal=True,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            output_pointer=f"paper_analyses:{paper_id}:hallucination",
         )
 
         # ── Stage 6: Triple Extraction ────────────────────────────────────────
@@ -397,6 +583,7 @@ async def _run_single_paper(
             )
             return extracted
 
+        triples_skipped = completed_keys is not None and (paper_id, "triple_extraction") in completed_keys
         triples = await _execute_tracked_stage(
             db,
             lock,
@@ -407,13 +594,20 @@ async def _run_single_paper(
             paper_id=paper_id,
             non_fatal=True,
             default=[],
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=lambda: _async_get_attr(_reload_paper(), "triples", []),
+            output_pointer=f"knowledge_triples:{paper_id}",
         )
 
         # ── Stage 6b: Triple Faithfulness Filter + Persistence ────────────────
         # Filter BEFORE persisting so KnowledgeTriple (is_supported=True/False)
         # and PaperAnalysis.triples (supported only) stay consistent.
         all_triples: List[Dict] = []
-        if triples:
+        triple_filter_skipped = (
+            completed_keys is not None and (paper_id, "triple_filter") in completed_keys
+        )
+        if triples and not triple_filter_skipped:
             async def _stage_triple_filter() -> Tuple[List[Dict], List[Dict]]:
                 logger.info(f"[ORCHESTRATOR] triple faithfulness filter paper_id={paper_id}")
                 t = time.monotonic()
@@ -438,15 +632,34 @@ async def _run_single_paper(
                 paper_id=paper_id,
                 non_fatal=True,
                 default=None,
+                job_id=job_id,
+                completed_keys=completed_keys,
+                output_pointer=f"knowledge_triples:{paper_id}",
             )
             if filtered_pair is not None:
                 triples, all_triples = filtered_pair
             else:
                 all_triples = [{**tr, "is_supported": True} for tr in triples]
                 triples = all_triples
+        elif triple_filter_skipped:
+            await _execute_tracked_stage(
+                db,
+                lock,
+                run_id,
+                chat_id,
+                "triple_filter",
+                _noop_coro,
+                paper_id=paper_id,
+                non_fatal=True,
+                default=None,
+                job_id=job_id,
+                completed_keys=completed_keys,
+                output_pointer=f"knowledge_triples:{paper_id}",
+            )
 
-        async with lock:
-            await save_triples(db, paper_id, chat_id, all_triples)
+        if not (triples_skipped and triple_filter_skipped):
+            async with lock:
+                await save_triples(db, paper_id, chat_id, all_triples)
 
         # ── Stage 7: Knowledge Graph Construction ────────────────────────────
         async def _stage_kg() -> None:
@@ -467,6 +680,9 @@ async def _run_single_paper(
             _stage_kg,
             paper_id=paper_id,
             non_fatal=True,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            output_pointer=f"neo4j:{chat_id}:{paper_id}",
         )
 
         # ── Stage 8: Similar Papers (arXiv) ──────────────────────────────────
@@ -490,6 +706,10 @@ async def _run_single_paper(
             "similar_papers",
             _stage_similar,
             paper_id=paper_id,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=lambda: _async_get_attr(_reload_paper(), "similar_papers", []),
+            output_pointer=f"paper_analyses:{paper_id}:similar_papers",
         )
 
         # ── Stage 9: Research Gap Detection ──────────────────────────────────
@@ -520,6 +740,17 @@ async def _run_single_paper(
             )
             return res
 
+        async def _skip_gaps() -> Optional[Dict[str, Any]]:
+            p = await _reload_paper()
+            if not p.research_gaps and not p.future_directions:
+                return None
+            return {
+                "research_gaps": list(p.research_gaps or []),
+                "missing_edges": list(p.missing_edges or []),
+                "future_directions": list(p.future_directions or []),
+                "novelty_score": float(p.novelty_score or 0.0),
+            }
+
         gap_result = await _execute_tracked_stage(
             db,
             lock,
@@ -530,6 +761,10 @@ async def _run_single_paper(
             paper_id=paper_id,
             non_fatal=True,
             default=None,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=_skip_gaps,
+            output_pointer=f"paper_analyses:{paper_id}:research_gaps",
         )
 
         # ── Stage 9b: Gap Evidence Scoring ───────────────────────────────────
@@ -565,6 +800,9 @@ async def _run_single_paper(
                 _stage_gap_scoring,
                 paper_id=paper_id,
                 non_fatal=True,
+                job_id=job_id,
+                completed_keys=completed_keys,
+                output_pointer=f"paper_analyses:{paper_id}:research_gaps",
             )
 
         # ── Stage 9c: Graph Evolution Snapshot ───────────────────────────────
@@ -592,6 +830,9 @@ async def _run_single_paper(
             _stage_graph_evolution,
             paper_id=paper_id,
             non_fatal=True,
+            job_id=job_id,
+            completed_keys=completed_keys,
+            output_pointer=f"graph_snapshots:{chat_id}:{paper_id}",
         )
 
         # ── Done ──────────────────────────────────────────────────────────────
@@ -610,6 +851,11 @@ async def _run_single_paper(
             "status":        "complete",
         }
 
+    except JobCancelledError:
+        logger.info(f"[ORCHESTRATOR] paper_id={paper_id} cancelled")
+        async with lock:
+            await set_analysis_status(db, paper_id, "failed", "Cancelled by user.")
+        raise
     except Exception as e:
         logger.error(f"[ORCHESTRATOR] paper_id={paper_id} failed: {e}", exc_info=True)
         async with lock:
@@ -617,6 +863,16 @@ async def _run_single_paper(
         return {"paper_id": paper_id, "status": "failed", "error": str(e)}
     finally:
         paper_id_var.reset(paper_tok)
+
+
+async def _async_get_attr(coro: Awaitable[Any], attr: str, default: Any) -> Any:
+    obj = await coro
+    val = getattr(obj, attr, None)
+    return val if val is not None else default
+
+
+async def _noop_coro() -> None:
+    return None
 
 
 # ── Orchestrator nodes ────────────────────────────────────────────────────────
@@ -632,6 +888,8 @@ async def _run_per_paper_node(
     db:    AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
+    job_id: Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> OrchestratorState:
     """Run all per-paper pipelines in parallel."""
     lock = db_lock or asyncio.Lock()
@@ -645,6 +903,8 @@ async def _run_per_paper_node(
             db       = db,
             run_id   = run_id,
             db_lock  = lock,
+            job_id   = job_id,
+            completed_keys = completed_keys,
         )
         for pid in state["paper_ids"]
     ], return_exceptions=True)
@@ -653,6 +913,8 @@ async def _run_per_paper_node(
     errors  = list(state.get("errors", []))
 
     for r in results_list:
+        if isinstance(r, JobCancelledError):
+            raise r
         if isinstance(r, Exception):
             errors.append(str(r))
         elif isinstance(r, dict) and r.get("status") != "failed":
@@ -668,6 +930,8 @@ async def _run_comparison_node(
     db:    AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
+    job_id: Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> OrchestratorState:
     """
     Cross-paper comparison (Stage 10).
@@ -698,6 +962,18 @@ async def _run_comparison_node(
         logger.info(f"[ORCHESTRATOR] comparison done ({time.monotonic()-t:.1f}s)")
         return comparison
 
+    async def _skip_comparison() -> Dict[str, Any]:
+        comp = await get_comparison(db, state["chat_id"])
+        if not comp:
+            return {}
+        return {
+            "comparison_table": comp.comparison_table or {},
+            "ranking": comp.ranking or "",
+            "evolution_trends": comp.evolution_trends or "",
+            "positioning": comp.positioning or "",
+            "web_papers_used": comp.web_papers_used or [],
+        }
+
     comparison = await _execute_tracked_stage(
         db,
         lock,
@@ -707,6 +983,10 @@ async def _run_comparison_node(
         _stage_comparison,
         non_fatal=True,
         default={},
+        job_id=job_id,
+        completed_keys=completed_keys,
+        skip_value=_skip_comparison,
+        output_pointer=f"paper_comparisons:{state['chat_id']}",
     )
     return {**state, "comparison": comparison}
 
@@ -716,6 +996,8 @@ async def _run_cross_paper_gaps_node(
     db:    AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
+    job_id: Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> OrchestratorState:
     """Cross-paper gap detection (Stage 11) — multi-paper only."""
     if state["paper_count"] < 2:
@@ -741,6 +1023,16 @@ async def _run_cross_paper_gaps_node(
         )
         return result
 
+    async def _skip_cross_gaps() -> Dict[str, Any]:
+        lr = await get_literature_review(db, state["chat_id"])
+        if not lr:
+            return {}
+        return {
+            "cross_paper_gaps": lr.cross_paper_gaps or [],
+            "field_level_insight": lr.field_level_insight or "",
+            "overall_novelty_score": lr.cross_paper_novelty or 0.0,
+        }
+
     result = await _execute_tracked_stage(
         db,
         lock,
@@ -750,6 +1042,10 @@ async def _run_cross_paper_gaps_node(
         _stage_cross_gaps,
         non_fatal=True,
         default={},
+        job_id=job_id,
+        completed_keys=completed_keys,
+        skip_value=_skip_cross_gaps,
+        output_pointer=f"literature_reviews:{state['chat_id']}:cross_gaps",
     )
     return {**state, "cross_paper_gaps": result}
 
@@ -759,6 +1055,8 @@ async def _run_literature_review_node(
     db:    AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
+    job_id: Optional[str] = None,
+    completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> OrchestratorState:
     """
     Literature review (Stage 12).
@@ -794,6 +1092,18 @@ async def _run_literature_review_node(
         )
         return lit_review
 
+    async def _skip_lit_review() -> Dict[str, Any]:
+        lr = await get_literature_review(db, state["chat_id"])
+        if not lr:
+            return {}
+        return {
+            "themes": lr.themes or [],
+            "review_text": lr.review_text or "",
+            "research_gaps_summary": lr.research_gaps_summary or "",
+            "future_directions": lr.future_directions or "",
+            "overall_quality": float(lr.overall_quality or 0.0),
+        }
+
     lit_review = await _execute_tracked_stage(
         db,
         lock,
@@ -803,6 +1113,10 @@ async def _run_literature_review_node(
         _stage_lit_review,
         non_fatal=True,
         default={},
+        job_id=job_id,
+        completed_keys=completed_keys,
+        skip_value=_skip_lit_review,
+        output_pointer=f"literature_reviews:{state['chat_id']}",
     )
     return {**state, "lit_review": lit_review}
 
@@ -818,18 +1132,29 @@ class OrchestratorAgent:
         chat_id:   str,
         paper_ids: List[str],
         db:        AsyncSession,
+        resume:    bool = True,
+        force:     bool = False,
+        job_id:    Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Full analysis pipeline for one or more papers.
-        Returns results dict on completion — never raises.
+        Supports idempotent stage checkpointing (resume/force) and cooperative cancellation.
         """
         chat_tok = chat_id_var.set(chat_id)
         db_lock = asyncio.Lock()
         t0 = time.monotonic()
         logger.info(
             f"[ORCHESTRATOR] full analysis "
-            f"chat_id={chat_id} papers={len(paper_ids)}"
+            f"chat_id={chat_id} papers={len(paper_ids)} resume={resume} force={force}"
         )
+
+        completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None
+        if job_id is not None and db is not None and resume and not force:
+            try:
+                completed_keys = await get_completed_stage_keys(db, chat_id)
+            except Exception as exc:
+                logger.warning(f"[ORCHESTRATOR] failed loading completed stage checkpoints: {exc}")
+                completed_keys = None
 
         run_id: Optional[str] = None
         if db is not None:
@@ -854,12 +1179,25 @@ class OrchestratorAgent:
 
         run_status = "complete"
         run_error = ""
+        cancelled = False
         try:
             state = _detect_task_node(state)
-            state = await _run_per_paper_node(state, db, run_id=run_id, db_lock=db_lock)
-            state = await _run_comparison_node(state, db, run_id=run_id, db_lock=db_lock)
-            state = await _run_cross_paper_gaps_node(state, db, run_id=run_id, db_lock=db_lock)
-            state = await _run_literature_review_node(state, db, run_id=run_id, db_lock=db_lock)
+            state = await _run_per_paper_node(
+                state, db, run_id=run_id, db_lock=db_lock,
+                job_id=job_id, completed_keys=completed_keys,
+            )
+            state = await _run_comparison_node(
+                state, db, run_id=run_id, db_lock=db_lock,
+                job_id=job_id, completed_keys=completed_keys,
+            )
+            state = await _run_cross_paper_gaps_node(
+                state, db, run_id=run_id, db_lock=db_lock,
+                job_id=job_id, completed_keys=completed_keys,
+            )
+            state = await _run_literature_review_node(
+                state, db, run_id=run_id, db_lock=db_lock,
+                job_id=job_id, completed_keys=completed_keys,
+            )
 
             if state["errors"]:
                 run_error = "; ".join(state["errors"])
@@ -877,6 +1215,19 @@ class OrchestratorAgent:
                 "comparison": state["comparison"],
                 "lit_review": state["lit_review"],
                 "errors":     state["errors"],
+                "cancelled":  False,
+            }
+        except JobCancelledError as cancel_exc:
+            cancelled = True
+            run_status = "cancelled"
+            run_error = str(cancel_exc)
+            logger.info(f"[ORCHESTRATOR] cancelled chat_id={chat_id}")
+            return {
+                "results":    state["results"],
+                "comparison": state["comparison"],
+                "lit_review": state["lit_review"],
+                "errors":     [*state["errors"], run_error],
+                "cancelled":  True,
             }
         except Exception as e:
             run_status = "failed"
