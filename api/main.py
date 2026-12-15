@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import time
 import uuid
@@ -12,7 +13,10 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from api.router import router
-from src.research_intelligence_system.config.settings import settings
+from src.research_intelligence_system.config.settings import (
+    settings,
+    validate_startup_security,
+)
 from src.research_intelligence_system.database.database import init_db
 from src.research_intelligence_system.services.redis_service import get_redis
 from src.research_intelligence_system.utils.logger import get_logger
@@ -27,8 +31,12 @@ logger = get_logger(__name__)
 _LOOP  = "uvloop" if sys.platform != "win32" else "asyncio"
 
 
+_SESSION_PATH_RE = re.compile(r"(/auth/session/)[^/]+")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    validate_startup_security(settings)
     logger.info("Starting up …")
     await init_db()
     await get_redis()
@@ -41,12 +49,16 @@ async def lifespan(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    if settings.is_production:
+        validate_startup_security(settings)
+
     app = FastAPI(
         title="Research Intelligence API",
         version="3.0.0",
         lifespan=lifespan,
-        docs_url="/docs",
-        redoc_url="/redoc",
+        docs_url=None if settings.is_production else "/docs",
+        redoc_url=None if settings.is_production else "/redoc",
+        openapi_url=None if settings.is_production else "/openapi.json",
     )
 
     # ── Middleware ────────────────────────────────────────────────────────────
@@ -79,10 +91,14 @@ def create_app() -> FastAPI:
         ms = round((time.perf_counter() - t0) * 1000)
         res.headers["X-Request-ID"] = req_id
         res.headers["X-Response-Time-Ms"] = str(ms)
+        res.headers.setdefault("X-Content-Type-Options", "nosniff")
+        res.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        res.headers.setdefault("X-Frame-Options", "DENY")
+        safe_path = _SESSION_PATH_RE.sub(r"\1[redacted]", request.url.path)
         # Rebind briefly so the access log line carries the same request_id
         t_log = request_id_var.set(req_id)
         try:
-            logger.info(f"{request.method} {request.url.path} -> {res.status_code} ({ms}ms)")
+            logger.info(f"{request.method} {safe_path} -> {res.status_code} ({ms}ms)")
         finally:
             request_id_var.reset(t_log)
         return res
@@ -90,8 +106,10 @@ def create_app() -> FastAPI:
     # ── Global error handler ──────────────────────────────────────────────────
     @app.exception_handler(Exception)
     async def _err(request: Request, exc: Exception):
-        logger.exception(f"Unhandled: {request.url.path}")
-        return JSONResponse(status_code=500, content={"detail": str(exc)})
+        safe_path = _SESSION_PATH_RE.sub(r"\1[redacted]", request.url.path)
+        logger.exception(f"Unhandled: {safe_path}")
+        detail = "Internal server error." if settings.is_production else str(exc)
+        return JSONResponse(status_code=500, content={"detail": detail})
 
     app.include_router(router)
     return app

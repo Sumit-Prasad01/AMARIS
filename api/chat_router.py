@@ -10,11 +10,11 @@ POST   /chats/{chat_id}/stream
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import get_current_user
+from api.deps import enforce_rate_limit, get_current_user
 from api.schemas import ChatCreateRequest, ChatMessageRequest, ChatUpdateRequest
 from src.research_intelligence_system.database.chat_repository import (
     create_chat, delete_chat, get_chat, get_user_chats, update_chat_title,
@@ -106,10 +106,14 @@ async def remove_chat(
 async def send_message(
     chat_id: str,
     req:     ChatMessageRequest,
+    request: Request,
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
     chat_id_var.set(chat_id)
+    await enforce_rate_limit(
+        request, "chat_message", limit=20, window_seconds=60, subject=str(user.get("sub") or "")
+    )
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
@@ -126,10 +130,14 @@ async def send_message(
 async def stream_message(
     chat_id: str,
     req:     ChatMessageRequest,
+    request: Request,
     user:    dict = Depends(get_current_user),
     db:      AsyncSession = Depends(get_db),
 ):
     chat_id_var.set(chat_id)
+    await enforce_rate_limit(
+        request, "chat_message", limit=20, window_seconds=60, subject=str(user.get("sub") or "")
+    )
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")

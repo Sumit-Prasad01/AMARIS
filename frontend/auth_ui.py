@@ -37,6 +37,7 @@ def render_login_page(backend: str) -> None:
                 if r.status_code == 200:
                     data = r.json()
                     st.session_state.token = data["access_token"]
+                    st.session_state.refresh_token = data.get("refresh_token")
                     st.session_state.user  = email
                     st.query_params["sid"] = data["session_id"]
                     st.rerun()
@@ -48,7 +49,7 @@ def render_login_page(backend: str) -> None:
             r_email    = st.text_input("Email",    placeholder="you@example.com", key="reg_email")
             r_username = st.text_input("Username", placeholder="researcher_42",   key="reg_user")
             r_password = st.text_input("Password", type="password",
-                                       placeholder="min 8 characters", key="reg_pass")
+                                       placeholder="min 10 characters", key="reg_pass")
             st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
             if st.button("Create Account", type="primary", use_container_width=True, key="btn_reg"):
                 r = requests.post(

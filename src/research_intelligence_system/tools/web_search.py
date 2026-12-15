@@ -15,6 +15,7 @@ from src.research_intelligence_system.constants import (
     CACHE_TTL, CB_FAIL_LIMIT, CB_RESET_TIMEOUT, MIN_RESULT_CHARS, TAVILY_MAX_RESULTS
 )
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.prompt_guard import sanitize_untrusted_text
 
 logger = get_logger(__name__)
 
@@ -79,11 +80,12 @@ def _optimize(query: str) -> str:
 
 def _clean(results) -> str:
     if isinstance(results, str):
-        return results
+        return sanitize_untrusted_text(results, source="web_search")
     if not isinstance(results, list):
         return ""
     texts = [
-        r["content"].strip() for r in results
+        sanitize_untrusted_text(r["content"].strip(), source="web_search")
+        for r in results
         if isinstance(r, dict) and len(r.get("content", "").strip()) >= MIN_RESULT_CHARS
     ]
     return "\n\n".join(texts[: TAVILY_MAX_RESULTS])

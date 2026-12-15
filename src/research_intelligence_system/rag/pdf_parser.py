@@ -14,10 +14,15 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from src.research_intelligence_system.agents.parsing_agent import ParsingAgent
 from src.research_intelligence_system.constants import (
-    CHUNK_OVERLAP, CHUNK_SIZE, MIN_CHUNK_CHARS, MIN_PAGE_CHARS
+    CHUNK_OVERLAP,
+    CHUNK_SIZE,
+    MAX_PDF_PAGES,
+    MIN_CHUNK_CHARS,
+    MIN_PAGE_CHARS,
 )
 from src.research_intelligence_system.utils.custom_exception import CustomException
 from src.research_intelligence_system.utils.logger import get_logger
+from src.research_intelligence_system.utils.prompt_guard import sanitize_untrusted_text
 
 logger = get_logger(__name__)
 
@@ -53,9 +58,11 @@ def _file_hash(path: str) -> str:
 
 
 def _clean(text: str) -> str:
-    if not text: return ""
+    if not text:
+        return ""
     text = _REF_STRIP.sub("", text)
     text = re.sub(r"[^\x00-\x7F]+", " ", text)
+    text = sanitize_untrusted_text(text, source="pdf_chunk")
     text = re.sub(r"\s+", " ", text)
     return text.strip()
 
@@ -101,6 +108,10 @@ async def load_pdf_file(pdf_path: str) -> List[Document]:
     raw_pages = await _load_pages(pdf_path)
     if not raw_pages:
         raise CustomException("No content extracted from PDF.")
+    if len(raw_pages) > MAX_PDF_PAGES:
+        raise CustomException(
+            f"PDF has {len(raw_pages)} pages, exceeding limit of {MAX_PDF_PAGES}."
+        )
 
     results = await asyncio.gather(*[_clean_page(p) for p in raw_pages])
     cleaned = [d for d in results if d is not None]

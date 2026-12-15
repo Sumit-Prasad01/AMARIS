@@ -12,17 +12,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import uuid
 from typing import Dict, List, Optional
 
 import aiofiles
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import get_current_user
-from src.research_intelligence_system.constants import BASE_DIR, MAX_MB
-from src.research_intelligence_system.database.chat_repository import get_chat
+from api.deps import enforce_rate_limit, get_current_user
+from src.research_intelligence_system.constants import (
+    BASE_DIR,
+    MAX_FILES_PER_CHAT,
+    MAX_MB,
+    MAX_USER_STORAGE_MB,
+)
+from src.research_intelligence_system.database.chat_repository import get_chat, get_user_chats
 from src.research_intelligence_system.database.database import get_db
 from src.research_intelligence_system.database.paper_repository import (
     get_comparison,
@@ -141,50 +147,123 @@ async def _run_analysis(chat_id: str, paper_ids: List[str], llm_id: str) -> None
         _set_analysis(chat_id, "failed", error=str(e))
 
 
+def _sanitize_filename(raw_name: str) -> str:
+    base = os.path.basename((raw_name or "").replace("\\", "/"))
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", base).lstrip(".")
+    return cleaned[:180] or "document.pdf"
+
+
+async def _user_storage_bytes(db: AsyncSession, user_id: str) -> int:
+    total = 0
+    chats = await get_user_chats(db, user_id)
+    for c in chats:
+        chat_dir = os.path.join(BASE_DIR, str(c.id))
+        if not os.path.isdir(chat_dir):
+            continue
+        for entry in os.scandir(chat_dir):
+            if entry.is_file():
+                total += entry.stat().st_size
+    return total
+
+
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 @router.post("/{chat_id}/upload")
 async def upload_pdf(
     chat_id: str,
+    request: Request,
     file: UploadFile = File(...),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     chat_id_var.set(chat_id)
+    await enforce_rate_limit(
+        request, "chat_upload", limit=10, window_seconds=60, subject=str(user.get("sub") or "")
+    )
     chat = await get_chat(db, chat_id, user["sub"])
     if not chat:
         raise HTTPException(404, "Chat not found.")
 
-    orig_name = os.path.basename(file.filename or "document.pdf")
+    orig_name = _sanitize_filename(file.filename or "document.pdf")
     if not orig_name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files accepted.")
 
-    content = await file.read()
-    if len(content) > MAX_MB * 1024 * 1024:
-        raise HTTPException(413, f"File exceeds {MAX_MB} MB.")
-    if not content.startswith(b"%PDF-"):
-        raise HTTPException(400, "Invalid PDF file (missing %PDF- magic bytes).")
+    remaining_user_quota: Optional[int] = None
+    if db is not None:
+        existing_analyses = await get_paper_analyses(db, chat_id)
+        if len(existing_analyses) >= MAX_FILES_PER_CHAT:
+            raise HTTPException(
+                400, f"Maximum PDFs per chat ({MAX_FILES_PER_CHAT}) reached."
+            )
+        used_bytes = await _user_storage_bytes(db, str(user["sub"]))
+        quota_bytes = MAX_USER_STORAGE_MB * 1024 * 1024
+        if used_bytes >= quota_bytes:
+            raise HTTPException(
+                413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded."
+            )
+        remaining_user_quota = quota_bytes - used_bytes
 
-    file_hash = hashlib.md5(content).hexdigest()
-    existing_paper = await get_paper_by_hash(db, chat_id, file_hash)
-    if existing_paper:
-        return JSONResponse(
-            status_code=409,
-            content={
-                "detail": "This PDF has already been uploaded to this chat.",
-                "duplicate": True,
-                "paper_id": str(existing_paper.id),
-                "filename": existing_paper.filename,
-            },
-        )
-
-    # save to disk
+    max_bytes = MAX_MB * 1024 * 1024
     chat_dir = os.path.join(BASE_DIR, chat_id)
     os.makedirs(chat_dir, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex}_{orig_name}"
     file_path = os.path.join(chat_dir, safe_name)
 
-    async with aiofiles.open(file_path, "wb") as f:
-        await f.write(content)
+    hasher = hashlib.md5()
+    total_bytes = 0
+    header_checked = False
+    try:
+        async with aiofiles.open(file_path, "wb") as out_f:
+            while True:
+                chunk = await file.read(65536)
+                if not chunk:
+                    break
+                if not header_checked:
+                    if not chunk.startswith(b"%PDF-"):
+                        raise HTTPException(400, "Invalid PDF file (missing %PDF- magic bytes).")
+                    header_checked = True
+                total_bytes += len(chunk)
+                if total_bytes > max_bytes:
+                    raise HTTPException(413, f"File exceeds {MAX_MB} MB.")
+                if remaining_user_quota is not None and total_bytes > remaining_user_quota:
+                    raise HTTPException(
+                        413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded."
+                    )
+                hasher.update(chunk)
+                await out_f.write(chunk)
+
+        if not header_checked:
+            raise HTTPException(400, "Invalid PDF file (empty upload).")
+
+        file_hash = hasher.hexdigest()
+        existing_paper = await get_paper_by_hash(db, chat_id, file_hash)
+        if existing_paper:
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": "This PDF has already been uploaded to this chat.",
+                    "duplicate": True,
+                    "paper_id": str(existing_paper.id),
+                    "filename": existing_paper.filename,
+                },
+            )
+    except HTTPException:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        raise
+    except Exception:
+        if os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except OSError:
+                pass
+        raise
 
     logger.info(f"[INGEST] chat_id={chat_id} path={file_path}")
 

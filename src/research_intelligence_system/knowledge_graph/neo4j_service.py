@@ -5,16 +5,37 @@ Thread-safe singleton connection
 """
 from __future__ import annotations
 
+import re
 import threading
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from neo4j import GraphDatabase, Driver, Session
+from neo4j import Driver, GraphDatabase
 from neo4j.exceptions import ServiceUnavailable
 
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+_ALLOWED_NODE_LABELS = frozenset({"Model", "Dataset", "Task", "Metric", "Method", "Paper"})
+_CYPHER_IDENT_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def sanitize_cypher_relation(relation: str) -> str:
+    """Validate/sanitize a relationship type to a strict uppercase Cypher identifier."""
+    cleaned = (relation or "").strip().upper().replace(" ", "_").replace("-", "_")
+    cleaned = "".join(c for c in cleaned if c.isalnum() or c == "_")
+    cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+    if not cleaned or not _CYPHER_IDENT_RE.match(cleaned):
+        return "RELATED_TO"
+    return cleaned
+
+
+def validate_node_label(label: str) -> str:
+    """Ensure node label belongs to the fixed graph schema allowlist."""
+    if label not in _ALLOWED_NODE_LABELS:
+        raise ValueError(f"Unsupported graph node label: {label!r}")
+    return label
 
 
 # ── Singleton driver ──────────────────────────────────────────────────────────
@@ -141,11 +162,8 @@ class Neo4jService:
         Uses MERGE to avoid duplicates.
         Node labels are inferred from entity type.
         """
-        # sanitize relation — must be valid Cypher identifier
-        relation = relation.upper().replace(" ", "_").replace("-", "_")
-        relation = "".join(c for c in relation if c.isalnum() or c == "_")
-        if not relation:
-            relation = "RELATED_TO"
+        # sanitize relation — must match strict Cypher identifier allowlist
+        relation = sanitize_cypher_relation(relation)
 
         query = f"""
             MERGE (s {{name: $subject, chat_id: $chat_id}})
@@ -174,16 +192,12 @@ class Neo4jService:
             with session.begin_transaction() as tx:
                 for t in triples:
                     subject    = str(t.get("subject", "")).strip()
-                    relation   = str(t.get("relation", "RELATED_TO")).strip().upper()
+                    relation   = sanitize_cypher_relation(str(t.get("relation", "RELATED_TO")))
                     obj        = str(t.get("object",  "")).strip()
                     confidence = float(t.get("confidence", 1.0))
 
                     if not subject or not obj:
                         continue
-
-                    relation = "".join(c for c in relation if c.isalnum() or c == "_")
-                    if not relation:
-                        relation = "RELATED_TO"
 
                     try:
                         tx.run(
@@ -245,8 +259,9 @@ class Neo4jService:
     def get_nodes_by_type(self, chat_id: str, label: str) -> List[str]:
         """Get all node names of a given type for this chat."""
         try:
+            safe_label = validate_node_label(label)
             results = self._run(
-                f"MATCH (n:{label} {{chat_id: $chat_id}}) RETURN n.name AS name",
+                f"MATCH (n:{safe_label} {{chat_id: $chat_id}}) RETURN n.name AS name",
                 chat_id=chat_id,
             )
             return [r["name"] for r in results if r.get("name")]
@@ -256,10 +271,10 @@ class Neo4jService:
 
     def get_edges_by_type(self, chat_id: str, relation: str) -> List[Dict]:
         try:
-            relation = relation.upper().replace(" ", "_")
+            safe_rel = sanitize_cypher_relation(relation)
             results  = self._run(
                 f"""
-                MATCH (s {{chat_id: $chat_id}})-[r:{relation}]->(o {{chat_id: $chat_id}})
+                MATCH (s {{chat_id: $chat_id}})-[r:{safe_rel}]->(o {{chat_id: $chat_id}})
                 RETURN s.name AS model, o.name AS dataset, o.name AS task
                 """,
                 chat_id=chat_id,

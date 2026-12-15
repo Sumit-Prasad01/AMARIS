@@ -17,6 +17,7 @@ from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
     run_in_context,
 )
+from src.research_intelligence_system.utils.prompt_guard import wrap_untrusted_content
 
 logger = get_logger(__name__)
 
@@ -250,7 +251,7 @@ def _extract_triples_node(state: TripleState) -> TripleState:
         datasets = ", ".join(clean_datasets) or "none identified",
         metrics  = ", ".join(clean_metrics)  or "none identified",
         methods  = ", ".join(clean_methods)  or "none identified",
-        text     = text,
+        text     = wrap_untrusted_content("untrusted_paper_text", text, source="triple_extractor"),
     )
 
     try:

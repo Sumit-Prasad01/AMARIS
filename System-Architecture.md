@@ -234,9 +234,10 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 
 | Endpoint | Auth | Notes |
 | --- | --- | --- |
-| `POST /auth/register`, `POST /auth/login` | No | Login creates JWT and Redis session. |
-| `POST /auth/logout` | Bearer | Blocklists the presented JWT. |
-| `GET/DELETE /auth/session/{id}` | No | Restores/deletes opaque Redis session data. |
+| `POST /auth/register`, `POST /auth/login` | No | Rate-limited (`429`); login issues 30m access JWT, rotated refresh token, and single-use UA-bound session (`15m`), with account+IP lockout. |
+| `POST /auth/refresh` | No | Rotates a single-use Redis-backed refresh token (`7d`) into a new access/refresh token pair. |
+| `POST /auth/logout` | Bearer | Blocklists the presented access JWT and revokes optional refresh token. |
+| `GET/DELETE /auth/session/{id}` | No | Single-use UA-bound restore (`id` redacted from access logs) or delete session data. |
 | `POST/GET /chats` | Bearer | Creates/lists owned chats. |
 | `GET/PATCH/DELETE /chats/{id}` variants | Bearer | History, rename, deletion routes validate chat owner. |
 | `POST /chats/{id}/upload` | Bearer | Queues a single multipart PDF ingestion. |
@@ -283,6 +284,6 @@ For production, replace Compose credentials and volumes with managed or hardened
 
 ## 14. Configuration reference
 
-Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY`, `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` configure the Compose PostgreSQL container. `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINGFACEHUB_API_TOKEN` (or legacy `HUGGINFACEHUB_API_TOKEN`), and `COOKIE_SECRET` are also loaded by `Settings`. See `.env.example` and [README.md](README.md) for a safe template.
+Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `ENVIRONMENT` (`development` or `production`), `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY` (>= 32 chars, validated on startup), `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` configure the Compose PostgreSQL container (required via `.env`, no hardcoded defaults). `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINGFACEHUB_API_TOKEN` (or legacy `HUGGINFACEHUB_API_TOKEN`), and `COOKIE_SECRET` are also loaded by `Settings`. See `.env.example` and [README.md](README.md) for a safe template.
 
 Do not record real keys, default credentials, or production secret material in project documentation. See [README.md](README.md) for a safe environment-variable template and local startup commands.

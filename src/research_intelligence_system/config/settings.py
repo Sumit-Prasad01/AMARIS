@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     FRONTEND_ORIGIN_URL: str = "http://localhost:8501"
     BACKEND_ORIGIN_URL: str = "http://127.0.0.1:8000/api/v1"
+    ENVIRONMENT: str = "development"
     DATABASE_URL: str = ""
     QDRANT_URL: str = "http://127.0.0.1:6333"
     SECRET_KEY: str = ""
@@ -39,9 +40,33 @@ class Settings(BaseSettings):
     NEO4J_PASSWORD: str = ""
 
     @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @property
     def HUGGINFACEHUB_API_TOKEN(self) -> Optional[str]:
         """Backwards-compatible alias for the historical typo."""
         return self.HUGGINGFACEHUB_API_TOKEN
+
+
+_WEAK_SECRET_MARKERS = (
+    "replace-with",
+    "change_me",
+    "changeme",
+    "your-secret",
+    "secret-key-here",
+)
+
+
+def validate_startup_security(cfg: Optional[Settings] = None) -> None:
+    """Fail fast when SECRET_KEY is missing, short (<32 chars), or placeholder."""
+    target = cfg or settings
+    key = (target.SECRET_KEY or "").strip()
+    lowered = key.lower()
+    if len(key) < 32 or any(marker in lowered for marker in _WEAK_SECRET_MARKERS):
+        raise RuntimeError(
+            "Insecure SECRET_KEY: must be at least 32 characters and not a placeholder value."
+        )
 
 
 settings = Settings()

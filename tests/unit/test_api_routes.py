@@ -14,6 +14,7 @@ from api.deps import get_current_user
 from api.main import app
 from src.research_intelligence_system.constants import MAX_MB
 from src.research_intelligence_system.database.database import get_db
+from src.research_intelligence_system.services import redis_service
 
 
 async def _dummy_db():
@@ -21,7 +22,11 @@ async def _dummy_db():
 
 
 @pytest.fixture(autouse=True)
-def _override_deps():
+def _override_deps(monkeypatch, fake_redis):
+    async def _fake_get_redis():
+        return fake_redis
+
+    monkeypatch.setattr(redis_service, "get_redis", _fake_get_redis)
     app.dependency_overrides[get_db] = _dummy_db
     yield
     app.dependency_overrides.clear()

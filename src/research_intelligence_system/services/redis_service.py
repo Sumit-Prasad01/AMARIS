@@ -4,12 +4,17 @@ import asyncio
 import uuid
 import json
 import threading
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import redis.asyncio as aioredis
 
 from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import MAX_MEMORY_MSGS, MSG_TTL
+from src.research_intelligence_system.constants import (
+    LOGIN_LOCKOUT_SECONDS,
+    MAX_MEMORY_MSGS,
+    MSG_TTL,
+    SESSION_TTL,
+)
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -84,19 +89,113 @@ async def is_token_blocked(jti: str) -> bool:
     r = await get_redis()
     return await r.exists(f"blocklist:{jti}") == 1
 
-#  ── User Session ─────────────────────────────────────────────────────────────
+# ── Refresh tokens ────────────────────────────────────────────────────────────
+async def store_refresh_token(jti: str, user_id: str, ttl_seconds: int) -> None:
+    r = await get_redis()
+    await r.setex(f"refresh:{jti}", max(1, ttl_seconds), user_id)
 
-async def create_session(token: str, user: str) -> str:
+
+async def consume_refresh_token(jti: str) -> Optional[str]:
+    """Atomically read and delete a refresh token JTI (enforces single-use rotation)."""
+    r = await get_redis()
+    key = f"refresh:{jti}"
+    if hasattr(r, "getdel"):
+        return await r.getdel(key)
+    val = await r.get(key)
+    if val is not None:
+        await r.delete(key)
+    return val
+
+
+async def revoke_refresh_token(jti: str) -> None:
+    r = await get_redis()
+    await r.delete(f"refresh:{jti}")
+
+
+# ── Rate limiting & login protection ──────────────────────────────────────────
+async def check_rate_limit(bucket: str, limit: int, window_seconds: int) -> Tuple[bool, int]:
+    """Fixed-window Redis rate limiter returning (allowed, retry_after_seconds)."""
+    try:
+        r = await get_redis()
+        key = f"rl:{bucket}"
+        count = int(await r.incr(key))
+        if count == 1:
+            await r.expire(key, window_seconds)
+        ttl_val = int(await r.ttl(key))
+        retry_after = ttl_val if ttl_val > 0 else window_seconds
+        return count <= limit, retry_after
+    except Exception as e:
+        logger.warning(f"[RATE LIMIT] Redis unavailable for {bucket}, allowing request: {e}")
+        return True, 0
+
+
+async def get_login_failures(key: str) -> Tuple[int, int]:
+    try:
+        r = await get_redis()
+        rkey = f"login_fail:{key}"
+        raw = await r.get(rkey)
+        count = int(raw) if raw else 0
+        ttl_val = int(await r.ttl(rkey)) if count > 0 else 0
+        return count, max(1, ttl_val) if ttl_val > 0 else LOGIN_LOCKOUT_SECONDS
+    except Exception as e:
+        logger.warning(f"[LOGIN LOCKOUT] Redis read failed: {e}")
+        return 0, 0
+
+
+async def record_login_failure(
+    key: str, window_seconds: int = LOGIN_LOCKOUT_SECONDS
+) -> Tuple[int, int]:
+    try:
+        r = await get_redis()
+        rkey = f"login_fail:{key}"
+        count = int(await r.incr(rkey))
+        if count == 1:
+            await r.expire(rkey, window_seconds)
+        ttl_val = int(await r.ttl(rkey))
+        return count, ttl_val if ttl_val > 0 else window_seconds
+    except Exception as e:
+        logger.warning(f"[LOGIN LOCKOUT] Redis write failed: {e}")
+        return 0, 0
+
+
+async def clear_login_failures(key: str) -> None:
+    try:
+        r = await get_redis()
+        await r.delete(f"login_fail:{key}")
+    except Exception as e:
+        logger.warning(f"[LOGIN LOCKOUT] Redis clear failed: {e}")
+
+
+# ── User Session ──────────────────────────────────────────────────────────────
+async def create_session(
+    token: str,
+    user: str,
+    refresh_token: Optional[str] = None,
+    ua_hash: Optional[str] = None,
+) -> str:
     session_id = str(uuid.uuid4())
     r = await get_redis()
-    await r.setex(f"session:{session_id}", 86400,
-                  json.dumps({"token": token, "user": user}))
+    payload = {
+        "token": token,
+        "user": user,
+        "refresh_token": refresh_token,
+        "ua_hash": ua_hash,
+    }
+    await r.setex(f"session:{session_id}", SESSION_TTL, json.dumps(payload))
     return session_id
 
-async def get_session(session_id: str) -> Optional[dict]:
+
+async def get_session(session_id: str, consume: bool = True) -> Optional[dict]:
     r = await get_redis()
-    raw = await r.get(f"session:{session_id}")
+    key = f"session:{session_id}"
+    if consume and hasattr(r, "getdel"):
+        raw = await r.getdel(key)
+    else:
+        raw = await r.get(key)
+        if raw and consume:
+            await r.delete(key)
     return json.loads(raw) if raw else None
+
 
 async def delete_session(session_id: str) -> None:
     r = await get_redis()

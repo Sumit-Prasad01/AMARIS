@@ -202,10 +202,11 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 | Method | Route | Purpose |
 | --- | --- | --- |
-| `POST` | `/auth/register` | Create a user. |
-| `POST` | `/auth/login` | Return JWT and Redis session id. |
-| `POST` | `/auth/logout` | Blocklist the current JWT until expiry. |
-| `GET` / `DELETE` | `/auth/session/{session_id}` | Restore or remove Redis session data. |
+| `POST` | `/auth/register` | Create a user (enforces password strength and IP rate limit). |
+| `POST` | `/auth/login` | Return short-lived JWT access token, refresh token, and single-use session id. |
+| `POST` | `/auth/refresh` | Rotate a single-use refresh token into a new access/refresh pair. |
+| `POST` | `/auth/logout` | Blocklist the current access JWT and revoke optional refresh token. |
+| `GET` / `DELETE` | `/auth/session/{session_id}` | Single-use UA-bound session restore or remove Redis session data. |
 | `POST` / `GET` | `/chats` | Create or list the current user's chats. |
 | `GET` | `/chats/{chat_id}/history` | Load persisted messages. |
 | `PATCH` / `DELETE` | `/chats/{chat_id}` | Rename or remove a chat. |
@@ -225,16 +226,19 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, graph snapshots, and analysis stage observability (`analysis_runs`, `analysis_stage_runs`).
 - **Qdrant:** chunk embeddings in the `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`; per-paper analysis filters by `chat_id` + `paper_id`, and QA supports optional `paper_ids` filtering.
 - **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
-- **Redis:** last 10 chat messages for 24 hours, one-day session records, and JWT blocklist entries whose TTL equals the remaining token lifetime.
-- **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/`.
+- **Redis:** last 10 chat messages for 24 hours, 15-minute single-use UI restore sessions (`ua_hash`-bound), single-use refresh token records (`7` days), rate-limit/login-lockout counters, and JWT blocklist entries.
+- **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/` (sanitized names, `20` PDFs/chat cap, `250 MB`/user storage quota).
 - **Caches:** PDF parse cache (1 hour), BM25 cache (5 minutes), vector-search cache (60 seconds), reranker cache (5 minutes), and QA-answer cache (5 minutes).
 
 ## Security notes
 
-- Passwords are bcrypt hashes; access tokens are HS256 JWTs with a one-day TTL.
-- The server checks chat ownership before chat, upload, analysis, and message operations.
-- Uploaded files must have a `.pdf` extension, `%PDF-` magic bytes, and be at most 50 MB. Duplicate uploads (matching MD5 hash in the same chat) are rejected with HTTP `409`. Names are prefixed with a generated UUID before writing to disk.
-- Use distinct long random secrets and non-default database credentials outside local development. The compose defaults and any local `.env` values are not production-safe.
+- **Authentication & sessions:** Passwords use bcrypt hashes and require at least 10 characters (rejecting common weak passwords). Access tokens are short-lived HS256 JWTs (`30` minutes); refresh tokens (`7` days) rotate single-use in Redis and are refreshed transparently on `401` by the Streamlit UI.
+- **Session URL (`?sid=`) residual risk:** The `?sid=` bootstrap query parameter is short-lived (15 minutes), single-use, bound to a SHA-256 `User-Agent` hash, redacted from API access logs, and popped from `st.query_params` immediately after restore; however, while in transit in the browser URL before redirect/pop, a local browser history entry may still capture it.
+- **Brute-force & rate limiting:** Redis-backed rate limits return HTTP `429` with `Retry-After` on `/auth/register`, `/auth/login`, `/auth/refresh`, `/chats/{id}/upload`, `/chats/{id}/message`, and `/chats/{id}/stream`. Repeated login failures trigger progressive backoff and temporary account+IP lockout (`429`), with constant-time-style password checking so email existence is not disclosed.
+- **Upload & compute bounds:** `/chats/{id}/upload` validates `.pdf` extension, checks `%PDF-` magic bytes and the `50 MB` limit while streaming chunks (without loading huge uploads into RAM), sanitizes filenames, and enforces per-chat file count (`20`) and per-user storage (`250 MB`) quotas; PDF parsing caps documents at `300` pages.
+- **Prompt injection & Cypher safety:** Untrusted PDF chunks, paper analysis context, and web results are sanitized via `prompt_guard` (stripping/logging known override patterns) and wrapped inside `<untrusted_...>` passive-data tags. Neo4j queries parameterize all values and allowlist node labels / Cypher relationship identifiers.
+- **Startup & HTTP hardening:** `validate_startup_security()` rejects placeholder or short (`<32` char) `SECRET_KEY` values on startup (`ENVIRONMENT=production` also hides `/docs`, `/redoc`, `/openapi.json`, and internal error traces). Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options: DENY`. Compose requires credentials from `.env` with no default passwords.
+- **Dependency audit:** Run `pip-audit` periodically against `.venv` before deploying (CI workflows are not yet configured).
 
 ## Observability and logging
 

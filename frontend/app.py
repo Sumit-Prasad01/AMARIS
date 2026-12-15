@@ -37,16 +37,20 @@ def _restore_session(sid: str) -> bool:
         if r.status_code == 200:
             data = r.json()
             st.session_state.token = data["token"]
+            st.session_state.refresh_token = data.get("refresh_token")
             st.session_state.user  = data["user"]
+            st.query_params.pop("sid", None)
             return True
     except Exception:
         pass
+    st.query_params.pop("sid", None)
     return False
 
 
 def _init() -> None:
     defaults = {
         "token":           None,
+        "refresh_token":   None,
         "user":            None,
         "current_chat_id": None,
         "chats":           {},
@@ -71,11 +75,37 @@ def _headers() -> Dict:
     return {"Authorization": f"Bearer {st.session_state.token}"}
 
 
+def _refresh_access_token() -> bool:
+    refresh_tok = st.session_state.get("refresh_token")
+    if not refresh_tok:
+        return False
+    try:
+        r = requests.post(
+            f"{BACKEND}/auth/refresh",
+            json={"refresh_token": refresh_tok},
+            timeout=10,
+        )
+        if r.status_code == 200:
+            data = r.json()
+            st.session_state.token = data["access_token"]
+            st.session_state.refresh_token = data.get("refresh_token", refresh_tok)
+            return True
+    except Exception:
+        pass
+    st.session_state.token = None
+    st.session_state.refresh_token = None
+    return False
+
+
 def _api(method: str, path: str, show_error: bool = True, **kw):
     try:
         r = getattr(requests, method)(
             f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw
         )
+        if r.status_code == 401 and _refresh_access_token():
+            r = getattr(requests, method)(
+                f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw
+            )
         return r
     except Exception as e:
         if show_error:
@@ -243,25 +273,37 @@ def _fix_format(text: str) -> str:
     return text.strip()
 
 
+def _read_sse_stream(resp, placeholder) -> str:
+    full = ""
+    for event in sseclient.SSEClient(resp).events():
+        if event.data == "[DONE]":
+            break
+        if event.data.startswith("[ERROR]"):
+            return event.data
+        full += event.data.replace(chr(160), " ")
+        placeholder.markdown(full + "▌", unsafe_allow_html=True)
+    return full
+
+
 def _stream_answer(cid: str, message: str, llm_id: str, allow_search: bool) -> str:
     placeholder = st.empty()
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
     full = ""
     try:
-        with requests.post(
-            f"{BACKEND}/chats/{cid}/stream",
-            headers=_headers(),
-            json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
-            stream=True, timeout=120,
-        ) as resp:
-            for event in sseclient.SSEClient(resp).events():
-                if event.data == "[DONE]":
-                    break
-                if event.data.startswith("[ERROR]"):
-                    full = event.data
-                    break
-                full += event.data.replace(chr(160), " ")
-                placeholder.markdown(full + "▌", unsafe_allow_html=True)
+        def _open_stream():
+            return requests.post(
+                f"{BACKEND}/chats/{cid}/stream",
+                headers=_headers(),
+                json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
+                stream=True, timeout=120,
+            )
+
+        with _open_stream() as resp:
+            if resp.status_code == 401 and _refresh_access_token():
+                with _open_stream() as retried:
+                    full = _read_sse_stream(retried, placeholder)
+            else:
+                full = _read_sse_stream(resp, placeholder)
             full = _fix_format(full)
         placeholder.markdown(full, unsafe_allow_html=True)
         return full

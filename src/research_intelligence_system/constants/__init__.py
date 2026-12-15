@@ -5,8 +5,11 @@ CONFIG_FILE_PATH = Path("config/config.yaml")
 PARAMS_FILE_PATH = Path("params.yaml")
 
 # api/routes.py
-BASE_DIR = "artifacts/data"
-MAX_MB   = 50
+BASE_DIR            = "artifacts/data"
+MAX_MB              = 50
+MAX_FILES_PER_CHAT  = 20
+MAX_USER_STORAGE_MB = 250
+MAX_PDF_PAGES       = 300
 LLM_OPTIONS = [
     "llama-3.1-8b-instant",
     "llama-3.3-70b-versatile",
@@ -57,7 +60,12 @@ CHUNK_SIZE = 1000
 
 # services/auth_service.py
 ALGORITHM     = "HS256"
-ACCESS_TTL    = 60 * 24        # minutes — 1 day
+ACCESS_TTL    = 30              # minutes — short-lived access token
+REFRESH_TTL   = 60 * 24 * 7     # minutes — 7 days
+SESSION_TTL   = 60 * 15         # seconds — 15 min single-use UI restore sid
+MIN_PASSWORD_LEN = 10
+LOGIN_FAIL_LIMIT = 5
+LOGIN_LOCKOUT_SECONDS = 900
 
 # services/chat_service.py
 MAX_HISTORY = 6

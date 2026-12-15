@@ -253,12 +253,32 @@ class FakeRedis:
     async def get(self, key: str) -> Optional[str]:
         return self.kv.get(key)
 
+    async def getdel(self, key: str) -> Optional[str]:
+        val = self.kv.pop(key, None)
+        self.ttls.pop(key, None)
+        return val
+
+    async def incr(self, key: str) -> int:
+        val = int(self.kv.get(key, "0")) + 1
+        self.kv[key] = str(val)
+        return val
+
+    async def expire(self, key: str, ttl: int) -> bool:
+        if key in self.kv or key in self.lists:
+            self.ttls[key] = ttl
+            return True
+        return False
+
+    async def ttl(self, key: str) -> int:
+        return self.ttls.get(key, -1)
+
     async def exists(self, key: str) -> int:
         return 1 if key in self.kv or key in self.lists else 0
 
     async def delete(self, key: str) -> None:
         self.kv.pop(key, None)
         self.lists.pop(key, None)
+        self.ttls.pop(key, None)
 
     async def lrange(self, key: str, start: int, end: int) -> List[str]:
         items = self.lists.get(key, [])

@@ -54,9 +54,14 @@ def render_sidebar(
                 sid = st.query_params.get("sid")
                 if sid:
                     requests.delete(f"{backend}/auth/session/{sid}", timeout=5)
-                api_fn("post", "/auth/logout", show_error=False)
+                api_fn(
+                    "post",
+                    "/auth/logout",
+                    json={"refresh_token": st.session_state.get("refresh_token")},
+                    show_error=False,
+                )
                 st.session_state.update({
-                    "token": None, "user": None,
+                    "token": None, "refresh_token": None, "user": None,
                     "chats": {}, "current_chat_id": None,
                     "analysis_cache": {},
                 })
