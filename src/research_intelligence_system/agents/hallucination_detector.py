@@ -18,7 +18,7 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
@@ -95,16 +95,23 @@ def _predict_batched(model: Any, pairs: List[Tuple[str, str]]) -> List[float]:
     return scores
 
 
-def _score_texts_against_chunks(
+def _chunk_text_and_meta(chunk: Union[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:
+    if isinstance(chunk, dict):
+        return str(chunk.get("text", "")), chunk
+    return str(chunk or ""), {}
+
+
+def _score_texts_against_chunks_detailed(
     texts: List[str],
-    chunks: List[str],
+    chunks: Sequence[Union[str, Dict[str, Any]]],
     model: Any,
     max_chunks: int = _MAX_CHUNKS,
-) -> List[Tuple[float, str]]:
-    """Batch-score multiple queries against source chunks, returning (best_score, best_chunk) per text."""
-    capped_chunks = [c[:512] for c in chunks[:max_chunks]]
+) -> List[Tuple[float, str, Dict[str, Any]]]:
+    """Batch-score multiple queries against source chunks, returning (score, snippet, chunk_meta)."""
+    normalized = [_chunk_text_and_meta(c) for c in list(chunks)[:max_chunks]]
+    capped_chunks = [txt[:512] for txt, _ in normalized]
     if not capped_chunks or not texts:
-        return [(0.0, "") for _ in texts]
+        return [(0.0, "", {}) for _ in texts]
 
     all_pairs: List[Tuple[str, str]] = []
     item_indices: List[Optional[Tuple[int, int]]] = []
@@ -120,19 +127,35 @@ def _score_texts_against_chunks(
         item_indices.append((start, len(all_pairs)))
 
     if not all_pairs:
-        return [(0.0, "") for _ in texts]
+        return [(0.0, "", {}) for _ in texts]
 
     all_scores = _predict_batched(model, all_pairs)
-    results: List[Tuple[float, str]] = []
+    results: List[Tuple[float, str, Dict[str, Any]]] = []
     for span in item_indices:
         if span is None:
-            results.append((0.0, ""))
+            results.append((0.0, "", {}))
             continue
         start, end = span
         sub_scores = all_scores[start:end]
         best_idx = max(range(len(sub_scores)), key=lambda idx: sub_scores[idx])
-        results.append((sub_scores[best_idx], chunks[best_idx][:200]))
+        best_text, best_meta = normalized[best_idx]
+        results.append((sub_scores[best_idx], best_text[:200], best_meta))
     return results
+
+
+def _score_texts_against_chunks(
+    texts: List[str],
+    chunks: Sequence[Union[str, Dict[str, Any]]],
+    model: Any,
+    max_chunks: int = _MAX_CHUNKS,
+) -> List[Tuple[float, str]]:
+    """Batch-score multiple queries against source chunks, returning (best_score, best_chunk) per text."""
+    return [
+        (score, snippet)
+        for score, snippet, _ in _score_texts_against_chunks_detailed(
+            texts, chunks, model, max_chunks=max_chunks
+        )
+    ]
 
 
 def _empty_result() -> Dict[str, Any]:
@@ -170,11 +193,11 @@ def _passthru_triples(triples: List[Dict]) -> Dict[str, Any]:
 # ── Summary faithfulness ──────────────────────────────────────────────────────
 def _compute_hallucination_sync(
     summary: str,
-    chunks: List[str],
+    chunks: Sequence[Union[str, Dict[str, Any]]],
     max_chunks: int = _MAX_CHUNKS,
     model: Any = None,
 ) -> Dict[str, Any]:
-    """Sentence-level faithfulness scoring for summaries."""
+    """Sentence-level faithfulness scoring for summaries with optional chunk provenance."""
     active_model = model if model is not None else _get_model()
     if active_model is None:
         return _empty_result()
@@ -183,21 +206,26 @@ def _compute_hallucination_sync(
     if not sentences:
         return _empty_result()
 
-    scored = _score_texts_against_chunks(sentences, chunks, active_model, max_chunks=max_chunks)
+    scored = _score_texts_against_chunks_detailed(
+        sentences, chunks, active_model, max_chunks=max_chunks
+    )
     sentence_results = []
     hallucinated = []
     supported = []
 
-    for sentence, (score, best_chunk) in zip(sentences, scored):
+    for sentence, (score, best_chunk, meta) in zip(sentences, scored):
         is_supported = score > _SUPPORT_THRESHOLD
-        sentence_results.append(
-            {
-                "sentence": sentence,
-                "support_score": round(float(score), 4),
-                "is_supported": is_supported,
-                "best_evidence": best_chunk,
-            }
-        )
+        detail: Dict[str, Any] = {
+            "sentence": sentence,
+            "support_score": round(float(score), 4),
+            "is_supported": is_supported,
+            "best_evidence": best_chunk,
+        }
+        if meta.get("page") is not None:
+            detail["best_page"] = int(meta["page"])
+        if meta.get("chunk_id"):
+            detail["best_chunk_id"] = str(meta["chunk_id"])
+        sentence_results.append(detail)
         if is_supported:
             supported.append(sentence)
         else:
@@ -328,7 +356,7 @@ def _score_gaps_sync(
 # ── Public async API ──────────────────────────────────────────────────────────
 async def compute_hallucination_score(
     summary: str,
-    chunks: List[str],
+    chunks: Sequence[Union[str, Dict[str, Any]]],
 ) -> Dict[str, Any]:
     """Async — sentence-level hallucination score for a summary."""
     if not summary or not chunks:

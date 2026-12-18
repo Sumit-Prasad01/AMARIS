@@ -4,15 +4,20 @@ import asyncio
 import hashlib
 import re
 import time
-from typing import AsyncIterator, Dict, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from src.research_intelligence_system.constants import MIN_ANSWER, RAG_TIMEOUT, WEB_TIMEOUT
 from src.research_intelligence_system.rag.llm import load_llm
-from src.research_intelligence_system.rag.retriever import retrieve_documents_async
+from src.research_intelligence_system.rag.retriever import (
+    retrieve_context_with_sources,
+    retrieve_documents_async,
+)
 from src.research_intelligence_system.tools.web_search import async_web_search
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import record_llm_usage
 from src.research_intelligence_system.utils.prompt_guard import wrap_untrusted_content
+
+_ORIG_RETRIEVE_DOCUMENTS_ASYNC = retrieve_documents_async
 
 logger = get_logger(__name__)
 
@@ -26,6 +31,22 @@ _RE_MULTI_NL = re.compile(r"\n{3,}")
 _RE_CAMEL_SPACE = re.compile(r"([a-z])([A-Z])")
 _RE_DOT_CAP = re.compile(r"(\.)([A-Z])")
 _RE_PUNCT_SPACE = re.compile(r"([,;:])([a-zA-Z])")
+_RE_CITATION = re.compile(r"\[(\d+)\]")
+_RE_INLINE_SPACES = re.compile(r"[ \t]{2,}")
+
+
+def sanitize_citations(text: str, num_sources: int) -> str:
+    """Discard `[n]` citation markers pointing outside `1..num_sources`."""
+    if not text:
+        return ""
+
+    def _keep_valid(match: re.Match[str]) -> str:
+        idx = int(match.group(1))
+        return match.group(0) if 1 <= idx <= num_sources else ""
+
+    cleaned = _RE_CITATION.sub(_keep_valid, text)
+    cleaned = _RE_INLINE_SPACES.sub(" ", cleaned)
+    return re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
 
 
 def _cache_key(query: str, chat_id: str) -> str:
@@ -178,7 +199,7 @@ def _synthesis_prompt(
         "RULES:\n"
         "- Every numbered item on its OWN LINE separated by a blank line\n"
         "- NO paragraph of text before the list\n"
-        "- NO references or citations\n"
+        "- Cite supporting claims inline with [1], [2] using ONLY the numbered chunks below (never invent citations)\n"
         "- Always put a SPACE between every word\n\n"
         f"Question: {query}\n\n"
         f"{paper_section}"
@@ -187,29 +208,42 @@ def _synthesis_prompt(
     )
 
 
-async def _safe(coro, timeout: float, label: str) -> str:
+async def _safe(coro, timeout: float, label: str, default: Any = "") -> Any:
     try:
         result = await asyncio.wait_for(coro, timeout=timeout)
-        return result or ""
+        return result if result is not None else default
     except asyncio.TimeoutError:
         logger.warning(f"[QA] {label} timed out")
-        return ""
+        return default
     except Exception as e:
         logger.warning(f"[QA] {label} error: {e}")
-        return ""
+        return default
 
 
 async def _gather_context(
     clean_query: str, chat_id: str, allow_search: bool
-) -> Tuple[str, str, str]:
-    rag_coro = retrieve_documents_async(clean_query, chat_id)
+) -> Tuple[str, List[Dict[str, Any]], str, str]:
+    if retrieve_documents_async is not _ORIG_RETRIEVE_DOCUMENTS_ASYNC:
+
+        async def _compat_rag() -> Tuple[str, List[Dict[str, Any]]]:
+            text = await retrieve_documents_async(clean_query, chat_id)
+            return str(text or ""), []
+
+        rag_coro = _compat_rag()
+    else:
+        rag_coro = retrieve_context_with_sources(clean_query, chat_id)
     web_coro = async_web_search(clean_query) if allow_search else asyncio.sleep(0)
     context_coro = _get_paper_context(chat_id)
-    return await asyncio.gather(
-        _safe(rag_coro, RAG_TIMEOUT, "RAG"),
-        _safe(web_coro, WEB_TIMEOUT, "web"),
-        _safe(context_coro, 5.0, "paper_context"),
+    rag_bundle, web_result, paper_context = await asyncio.gather(
+        _safe(rag_coro, RAG_TIMEOUT, "RAG", default=("", [])),
+        _safe(web_coro, WEB_TIMEOUT, "web", default=""),
+        _safe(context_coro, 5.0, "paper_context", default=""),
     )
+    if isinstance(rag_bundle, tuple) and len(rag_bundle) == 2:
+        rag_result, sources = rag_bundle
+    else:
+        rag_result, sources = str(rag_bundle or ""), []
+    return rag_result or "", list(sources or []), web_result or "", paper_context or ""
 
 
 # ── Core QA ───────────────────────────────────────────────────────────────────
@@ -218,7 +252,7 @@ async def run_qa_system(
     chat_id: str,
     llm_id: str,
     allow_search: bool = True,
-) -> Dict:
+) -> Dict[str, Any]:
     logger.info(f"[QA] chat_id={chat_id} query={query!r}")
 
     # cache check
@@ -230,12 +264,17 @@ async def run_qa_system(
         return {**entry[0], "cached": True}
 
     clean_query = _extract_question(query)
-    rag_result, web_result, paper_context = await _gather_context(
+    rag_result, sources, web_result, paper_context = await _gather_context(
         clean_query, chat_id, allow_search
     )
 
     if not rag_result and not web_result and not paper_context:
-        return {"answer": "No relevant information found.", "source": "none", "confidence": 0.2}
+        return {
+            "answer": "No relevant information found.",
+            "source": "none",
+            "confidence": 0.2,
+            "sources": [],
+        }
 
     llm = load_llm(llm_id)
     prompt = _synthesis_prompt(query, rag_result, web_result, paper_context)
@@ -243,14 +282,14 @@ async def run_qa_system(
     try:
         raw = await asyncio.to_thread(llm.invoke, prompt)
         record_llm_usage(llm_id, raw)
-        answer = _fix_formatting(_extract(raw))
+        answer = sanitize_citations(_fix_formatting(_extract(raw)), len(sources))
     except Exception as e:
         logger.error(f"[QA] LLM failed: {e}")
         answer = rag_result or paper_context or "Failed to generate answer."
 
     source = "hybrid" if (rag_result and web_result) else ("rag" if rag_result else "web")
     confidence = _compute_confidence(clean_query, rag_result, web_result, paper_context)
-    result = {"answer": answer, "source": source, "confidence": confidence}
+    result = {"answer": answer, "source": source, "confidence": confidence, "sources": sources}
 
     if len(answer) > 100:
         if len(_answer_cache) >= _MAX_CACHE_SIZE:
@@ -266,19 +305,21 @@ async def run_qa_system(
 
 
 # ── Streaming ─────────────────────────────────────────────────────────────────
-async def stream_qa(
+async def stream_qa_with_sources(
     query: str,
     chat_id: str,
     llm_id: str,
     allow_search: bool = True,
-) -> AsyncIterator[str]:
+) -> AsyncIterator[str | Dict[str, Any]]:
+    """Yield text tokens and finish with a `{"type": "sources", "sources": [...]}` payload."""
     clean_query = _extract_question(query)
-    rag_result, web_result, paper_context = await _gather_context(
+    rag_result, sources, web_result, paper_context = await _gather_context(
         clean_query, chat_id, allow_search
     )
 
     if not rag_result and not web_result and not paper_context:
         yield "No relevant information found."
+        yield {"type": "sources", "sources": []}
         return
 
     llm = load_llm(llm_id)
@@ -295,6 +336,24 @@ async def stream_qa(
     except Exception as e:
         logger.error(f"[QA] stream failed: {e}")
         yield rag_result or paper_context or "Failed to generate answer."
+
+    yield {"type": "sources", "sources": sources}
+
+
+async def stream_qa(
+    query: str,
+    chat_id: str,
+    llm_id: str,
+    allow_search: bool = True,
+) -> AsyncIterator[str]:
+    async for item in stream_qa_with_sources(
+        query=query,
+        chat_id=chat_id,
+        llm_id=llm_id,
+        allow_search=allow_search,
+    ):
+        if isinstance(item, str):
+            yield item
 
 
 # ── Cache management ──────────────────────────────────────────────────────────

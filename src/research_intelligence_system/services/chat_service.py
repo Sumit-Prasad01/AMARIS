@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-from typing import AsyncIterator, Dict, List
+from typing import Any, AsyncIterator, Dict, List
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.research_intelligence_system.constants import MAX_HISTORY, MAX_Q_CHARS
 from src.research_intelligence_system.core.qa_system import (
+    _fix_formatting,
     invalidate_qa_cache,
     run_qa_system,
-    stream_qa,
+    sanitize_citations,
+    stream_qa_with_sources,
 )
 from src.research_intelligence_system.database.chat_repository import (
     get_chat_messages,
@@ -23,8 +25,6 @@ from src.research_intelligence_system.services.redis_service import (
 from src.research_intelligence_system.rag.vector_store import async_delete_by_chat
 
 from src.research_intelligence_system.utils.logger import get_logger
-
-from src.research_intelligence_system.core.qa_system import _fix_formatting
 
 logger = get_logger(__name__)
 
@@ -87,9 +87,15 @@ async def process_chat(
         )
     except Exception:
         logger.exception("[CHAT] QA failed")
-        result = {"answer": "Something went wrong.", "source": "error", "confidence": 0.0}
+        result = {
+            "answer": "Something went wrong.",
+            "source": "error",
+            "confidence": 0.0,
+            "sources": [],
+        }
 
     answer = result.get("answer", "")
+    sources = result.get("sources") or []
 
     # save assistant reply to Redis + Postgres concurrently
     await asyncio.gather(
@@ -101,18 +107,20 @@ async def process_chat(
             answer,
             source=result.get("source", ""),
             confidence=str(result.get("confidence", "")),
+            sources=sources,
         ),
     )
     return result
 
 
-async def stream_chat(
+async def stream_chat_events(
     chat_id: str,
     user_message: str,
     llm_id: str,
     allow_search: bool,
     db: AsyncSession,
-) -> AsyncIterator[str]:
+) -> AsyncIterator[str | Dict[str, Any]]:
+    """Stream text tokens, then yield a structured `sources` payload before finishing."""
     memory = await get_memory(chat_id)
     history = _build_history(memory)
     query = _build_query(history, user_message)
@@ -123,31 +131,60 @@ async def stream_chat(
     )
 
     full = ""
+    sources: List[Dict[str, Any]] = []
     try:
-        async for token in stream_qa(
+        async for item in stream_qa_with_sources(
             query=query,
             chat_id=chat_id,
             llm_id=llm_id,
             allow_search=allow_search,
         ):
-            full += token
-            yield token
+            if isinstance(item, dict) and item.get("type") == "sources":
+                sources = list(item.get("sources") or [])
+            elif isinstance(item, str) and item:
+                full += item
+                yield item
     except Exception:
         logger.exception("[CHAT STREAM] failed")
         yield "Something went wrong."
 
     if full:
-        full = _fix_formatting(full)
+        full = sanitize_citations(_fix_formatting(full), len(sources))
         await asyncio.gather(
             push_message(chat_id, "assistant", full),
-            save_message(db, chat_id, "assistant", full, source="stream"),
+            save_message(db, chat_id, "assistant", full, source="stream", sources=sources),
         )
+    yield {"type": "sources", "sources": sources, "answer": full}
+
+
+async def stream_chat(
+    chat_id: str,
+    user_message: str,
+    llm_id: str,
+    allow_search: bool,
+    db: AsyncSession,
+) -> AsyncIterator[str]:
+    async for item in stream_chat_events(
+        chat_id=chat_id,
+        user_message=user_message,
+        llm_id=llm_id,
+        allow_search=allow_search,
+        db=db,
+    ):
+        if isinstance(item, str):
+            yield item
 
 
 async def load_chat_history(chat_id: str, db: AsyncSession) -> List[dict]:
     msgs = await get_chat_messages(db, chat_id)
     return [
-        {"role": m.role, "content": m.content, "source": m.source, "confidence": m.confidence}
+        {
+            "role": m.role,
+            "content": m.content,
+            "source": m.source,
+            "confidence": m.confidence,
+            "sources": getattr(m, "sources", None) or [],
+        }
         for m in msgs
     ]
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,6 +81,7 @@ async def save_message(
     content: str,
     source: str = "",
     confidence: str = "",
+    sources: Optional[List[Dict[str, Any]]] = None,
 ) -> Message:
     msg = Message(
         chat_id=uuid.UUID(chat_id),
@@ -88,6 +89,7 @@ async def save_message(
         content=content,
         source=source,
         confidence=confidence,
+        sources=sources or [],
     )
     db.add(msg)
     await db.commit()

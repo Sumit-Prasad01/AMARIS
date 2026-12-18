@@ -183,8 +183,10 @@ class OrchestratorState(TypedDict):
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-async def _fetch_sections(chat_id: str, paper_id: str) -> Dict[str, str]:
-    """Fetch chunks for a single paper from Qdrant and group by section."""
+async def _fetch_sections_and_chunks(
+    chat_id: str, paper_id: str
+) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+    """Fetch chunks for a single paper from Qdrant, returning section texts and provenance chunks."""
     results, _ = await asyncio.to_thread(
         _store.client.scroll,
         collection_name=COLLECTION_NAME,
@@ -207,15 +209,39 @@ async def _fetch_sections(chat_id: str, paper_id: str) -> Dict[str, str]:
         "conclusion": [],
         "body": [],
     }
+    rich_chunks: List[Dict[str, Any]] = []
 
     for point in results:
         payload = point.payload or {}
-        section = payload.get("metadata", {}).get("section", "body")
+        meta = payload.get("metadata", {}) or {}
+        section = meta.get("section", "body")
         content = payload.get("page_content", "")
         if content:
             sections.setdefault(section, []).append(content)
+            page_num = (
+                int(meta["page_number"])
+                if meta.get("page_number") is not None
+                else (int(meta["page"]) + 1 if meta.get("page") is not None else 1)
+            )
+            rich_chunks.append(
+                {
+                    "text": content,
+                    "page": page_num,
+                    "chunk_id": str(meta.get("chunk_id") or ""),
+                    "paper_id": str(meta.get("paper_id") or paper_id),
+                }
+            )
 
-    return {k: " ".join(v)[:3000] for k, v in sections.items() if v}
+    return {k: " ".join(v)[:3000] for k, v in sections.items() if v}, rich_chunks
+
+
+async def _fetch_sections(chat_id: str, paper_id: str) -> Dict[str, str]:
+    """Fetch chunks for a single paper from Qdrant and group by section."""
+    sections, _ = await _fetch_sections_and_chunks(chat_id, paper_id)
+    return sections
+
+
+_ORIG_FETCH_SECTIONS = _fetch_sections
 
 
 async def _fetch_similar_papers(
@@ -419,13 +445,18 @@ async def _run_single_paper(
         if not paper:
             raise ValueError(f"PaperAnalysis not found: {paper_id}")
 
-        sections_text = await _fetch_sections(chat_id, paper_id)
+        rich_chunks: List[Dict[str, Any]] = []
+        if _fetch_sections is _ORIG_FETCH_SECTIONS:
+            sections_text, rich_chunks = await _fetch_sections_and_chunks(chat_id, paper_id)
+        else:
+            sections_text = await _fetch_sections(chat_id, paper_id)
         if not sections_text:
             raise ValueError(
                 f"No sections found in Qdrant for chat_id={chat_id} paper_id={paper_id}"
             )
 
         chunks = list(sections_text.values())
+        hallucination_chunks = rich_chunks or chunks
 
         async def _reload_paper():
             async with lock:
@@ -555,7 +586,7 @@ async def _run_single_paper(
             t = time.monotonic()
             hall_result = await compute_hallucination_score(
                 summary=critic_result["refined_summary"],
-                chunks=chunks,
+                chunks=hallucination_chunks,
             )
             async with lock:
                 await save_hallucination(
@@ -564,6 +595,7 @@ async def _run_single_paper(
                     hallucination_score=hall_result["hallucination_score"],
                     faithfulness_score=hall_result["faithfulness_score"],
                     hallucinated_sentences=hall_result["hallucinated_sentences"],
+                    summary_sentence_support=hall_result.get("sentence_details", []),
                 )
             logger.info(
                 f"[HALLUCINATION] sentences={hall_result.get('total_sentences', 0)} "

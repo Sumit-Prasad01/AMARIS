@@ -244,14 +244,16 @@ async def save_hallucination(
     hallucination_score: float,
     faithfulness_score: float,
     hallucinated_sentences: list,
+    summary_sentence_support: Optional[list] = None,
 ) -> None:
-    await update_paper_analysis(
-        db,
-        paper_id,
-        hallucination_score=hallucination_score,
-        faithfulness_score=faithfulness_score,
-        hallucinated_sentences=hallucinated_sentences,
-    )
+    fields: Dict[str, Any] = {
+        "hallucination_score": hallucination_score,
+        "faithfulness_score": faithfulness_score,
+        "hallucinated_sentences": hallucinated_sentences,
+    }
+    if summary_sentence_support is not None:
+        fields["summary_sentence_support"] = summary_sentence_support
+    await update_paper_analysis(db, paper_id, **fields)
 
 
 # ── GraphSnapshot ──────────────────────────────────────────────────────────────

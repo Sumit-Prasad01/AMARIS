@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+import html
+from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
 from frontend.export_ui import clean_paper_name, render_export_button
+from frontend.page_viewer import render_view_page_button
 
 _RELATION_COLORS = {
     "TRAINED_ON": "#6366f1",
@@ -119,14 +121,20 @@ def _normalize_ranking(ranking) -> str:
     return ""
 
 
-def render_analysis(analysis: Dict) -> None:
+def render_analysis(
+    analysis: Dict,
+    backend_url: str = "",
+    headers: Optional[Dict[str, str]] = None,
+    chat_id: str = "",
+) -> None:
     papers = analysis.get("papers", [])
     if not papers:
         return
 
     # ── Per-paper sections ────────────────────────────────────────────────────
-    for paper in papers:
+    for p_idx, paper in enumerate(papers):
         fname = paper.get("filename", "Paper")
+        paper_id = str(paper.get("paper_id") or "")
         entities = paper.get("entities", {})
         summary = paper.get("refined_summary", "")
         summaries = paper.get("summaries", {})
@@ -136,6 +144,7 @@ def render_analysis(analysis: Dict) -> None:
         hall_score = paper.get("hallucination_score", 0.0)
         faith_score = paper.get("faithfulness_score", 1.0)
         hall_sents = paper.get("hallucinated_sentences", [])
+        sent_support = paper.get("summary_sentence_support", [])
         similar = paper.get("similar_papers", [])
         clean_name = clean_paper_name(fname, default="Paper")
 
@@ -161,7 +170,40 @@ def render_analysis(analysis: Dict) -> None:
 
         # ── Summary ───────────────────────────────────────────────────────────
         with st.expander("📋 Summary", expanded=True):
-            if summary:
+            if sent_support:
+                for s_idx, item in enumerate(sent_support):
+                    sent_txt = html.escape(str(item.get("sentence") or ""))
+                    if not sent_txt:
+                        continue
+                    is_sup = bool(item.get("is_supported", True))
+                    pg = item.get("best_page")
+                    if is_sup and pg:
+                        badge = (
+                            "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
+                            "background:rgba(16,185,129,0.16);color:#10b981;margin-left:6px'>"
+                            f"p. {int(pg)}</span>"
+                        )
+                    elif not is_sup:
+                        badge = (
+                            "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
+                            "background:rgba(245,158,11,0.18);color:#f59e0b;margin-left:6px'>"
+                            "⚠ Unsupported</span>"
+                        )
+                    else:
+                        badge = ""
+                    st.markdown(f"{sent_txt}{badge}", unsafe_allow_html=True)
+                    if is_sup and pg and chat_id and paper_id and backend_url and headers:
+                        render_view_page_button(
+                            backend_url,
+                            headers,
+                            chat_id,
+                            paper_id,
+                            int(pg),
+                            highlight=str(item.get("best_evidence") or item.get("sentence") or ""),
+                            key=f"sum_{p_idx}_{s_idx}",
+                            label=f"View p. {int(pg)}",
+                        )
+            elif summary:
                 st.markdown(summary)
             if summaries:
                 st.markdown("<hr class='section-divider'>", unsafe_allow_html=True)

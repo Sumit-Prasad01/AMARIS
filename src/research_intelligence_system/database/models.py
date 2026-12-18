@@ -77,6 +77,7 @@ class Message(Base):
     content = Column(Text, nullable=False)
     source = Column(String(50), default="")
     confidence = Column(String(10), default="")
+    sources = Column(JSON, default=list)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     chat = relationship("Chat", back_populates="messages")
@@ -118,6 +119,7 @@ class PaperAnalysis(Base):
     hallucination_score = Column(Float, default=0.0)
     faithfulness_score = Column(Float, default=1.0)
     hallucinated_sentences = Column(JSON, default=list)
+    summary_sentence_support = Column(JSON, default=list)
 
     # Stage 6 — Triples (stored here as JSON, also in Neo4j)
     triples = Column(JSON, default=list)

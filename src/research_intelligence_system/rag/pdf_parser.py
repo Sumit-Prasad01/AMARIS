@@ -162,10 +162,13 @@ async def create_text_chunks(
         chunk_size=CHUNK_SIZE,
         chunk_overlap=CHUNK_OVERLAP,
         separators=_SEPARATORS,
+        add_start_index=True,
     )
     raw_chunks = await loop.run_in_executor(_POOL, splitter.split_documents, parsed)
 
     chunks = []
+    page_counts: Dict[int, int] = {}
+    pid_prefix = str(paper_id) if paper_id else "paper"
     for c in raw_chunks:
         text = c.page_content.strip()
         if len(text) < MIN_CHUNK_CHARS:
@@ -175,8 +178,20 @@ async def create_text_chunks(
             "section": c.metadata.get("section") or _tag_section(text),
             "char_count": len(text),
         }
+        start_idx = c.metadata.get("start_index")
+        if isinstance(start_idx, int) and start_idx >= 0:
+            meta["start_char"] = start_idx
+            meta["end_char"] = start_idx + len(text)
         if "page" in c.metadata and c.metadata["page"] is not None:
-            meta["page"] = int(c.metadata["page"])
+            page_idx = int(c.metadata["page"])
+            page_num = page_idx + 1
+            meta["page"] = page_idx
+            meta["page_number"] = page_num
+        else:
+            page_num = 1
+        seq = page_counts.get(page_num, 0)
+        page_counts[page_num] = seq + 1
+        meta["chunk_id"] = f"{pid_prefix}:p{page_num}:c{seq}"
         if chat_id:
             meta["chat_id"] = chat_id
         if paper_id:

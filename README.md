@@ -185,11 +185,11 @@ The API lifespan calls `init_db()` (creating any missing tables for first-run co
 
 | Stage | Component | Output / persistence |
 | --- | --- | --- |
-| 1 | `parse_pdf` | Cleaned PDF pages, heuristic section tags, chunks in Qdrant. |
+| 1 | `parse_pdf` | Cleaned PDF pages, heuristic section tags, `chunk_id` + character offsets + page metadata in Qdrant. |
 | 2 | `ExtractionAgent` | Structured entities and metadata in `PaperAnalysis.entities`. |
 | 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
 | 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |
-| 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores. |
+| 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores, plus best-supporting page/chunk provenance (`summary_sentence_support`). |
 | 6 | `TripleExtractor` | Validated triples; filtered via `hallucination_detector` before saving supported and rejected rows to `knowledge_triples` and supported triples to `PaperAnalysis.triples`. |
 | 7 | `GraphBuilder` | Paper/entity nodes and relationship edges, namespaced by `chat_id`. |
 | 8 | `ArxivService` | Up to five entity-driven related-paper records. |
@@ -220,9 +220,10 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `POST` | `/chats/{chat_id}/analyze` | Enqueue durable multi-agent analysis (`?resume=true&force=false`). |
 | `POST` | `/chats/{chat_id}/analysis/cancel` | Request cooperative cancellation between stages for an active analysis job. |
 | `GET` | `/chats/{chat_id}/analysis-status` | Read durable analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
-| `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper and cross-paper outputs. |
-| `POST` | `/chats/{chat_id}/message` | Get a complete QA answer. |
-| `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer ending with `[DONE]`. |
+| `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper (`summary_sentence_support` included) and cross-paper outputs. |
+| `GET` | `/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` | Render an authenticated 1-indexed PDF page PNG via PyMuPDF with optional `?highlight=` text highlighting. |
+| `POST` | `/chats/{chat_id}/message` | Get a complete QA answer with inline `[n]` citations and `sources`. |
+| `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer emitting a final `sources` JSON event before `[DONE]`. |
 | `GET` | `/health/live` | Liveness probe (confirms the API process is up). |
 | `GET` | `/health/ready` | Readiness probe checking PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) and Groq/Tavily config. |
 | `GET` | `/health` | Aggregate health endpoint returning full readiness component status (`200`). |

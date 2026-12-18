@@ -18,7 +18,7 @@ from typing import Dict, List, Optional
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import enforce_rate_limit, get_current_user
@@ -43,6 +43,7 @@ from src.research_intelligence_system.database.paper_repository import (
     get_latest_analysis_run_with_stages,
     get_literature_review,
     get_paper_analyses,
+    get_paper_analysis,
     get_paper_by_hash,
 )
 from src.research_intelligence_system.utils.logger import get_logger
@@ -101,6 +102,50 @@ async def _get_owned_chat(db: AsyncSession, chat_id: str, user: dict):
     if not chat:
         raise HTTPException(404, "Chat not found.")
     return chat
+
+
+def _resolve_paper_pdf_path(chat_id: str, filename: str) -> Optional[str]:
+    base_name = os.path.basename((filename or "").replace("\\", "/"))
+    if not base_name:
+        return None
+    chat_dir = os.path.realpath(os.path.join(BASE_DIR, str(chat_id)))
+    if not os.path.isdir(chat_dir):
+        return None
+    candidate = os.path.realpath(os.path.join(chat_dir, base_name))
+    if candidate.startswith(chat_dir + os.sep) and os.path.isfile(candidate):
+        return candidate
+    for entry in os.listdir(chat_dir):
+        if entry.endswith(f"_{base_name}") or entry == base_name:
+            path = os.path.realpath(os.path.join(chat_dir, entry))
+            if path.startswith(chat_dir + os.sep) and os.path.isfile(path):
+                return path
+    return None
+
+
+def _render_pdf_page_png(pdf_path: str, page_number: int, highlight: Optional[str] = None) -> bytes:
+    import fitz
+
+    with fitz.open(pdf_path) as doc:
+        if page_number < 1 or page_number > len(doc):
+            raise ValueError(f"Page {page_number} out of range (1..{len(doc)}).")
+        page = doc[page_number - 1]
+        if highlight:
+            cleaned = " ".join(highlight.split())
+            candidates = [cleaned[:180], cleaned[:80], cleaned[:45]]
+            words = cleaned.split()
+            if len(words) >= 6:
+                candidates.append(" ".join(words[:6]))
+            rects = []
+            for frag in candidates:
+                if len(frag) < 4:
+                    continue
+                rects = page.search_for(frag)
+                if rects:
+                    break
+            for rect in rects[:8]:
+                page.add_highlight_annot(rect)
+        pix = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+        return pix.tobytes("png")
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -381,6 +426,7 @@ async def get_analysis(
             "hallucination_score": a.hallucination_score,
             "faithfulness_score": a.faithfulness_score,
             "hallucinated_sentences": a.hallucinated_sentences,
+            "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
         }
         for a in analyses
     ]
@@ -414,3 +460,41 @@ async def get_analysis(
         if lit_review
         else {},
     }
+
+
+@router.get("/{chat_id}/papers/{paper_id}/page/{page_number}.png")
+async def get_paper_page_image(
+    chat_id: str,
+    paper_id: str,
+    page_number: int,
+    highlight: Optional[str] = Query(default=None, max_length=500),
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Render a 1-indexed PDF page as PNG with optional snippet highlighting."""
+    await _get_owned_chat(db, chat_id, user)
+    if page_number < 1:
+        raise HTTPException(400, "Page number must be >= 1.")
+
+    try:
+        uuid.UUID(paper_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid paper_id.")
+
+    paper = await get_paper_analysis(db, paper_id)
+    if not paper or str(paper.chat_id) != str(chat_id):
+        raise HTTPException(404, "Paper not found.")
+
+    pdf_path = _resolve_paper_pdf_path(chat_id, paper.filename)
+    if not pdf_path:
+        raise HTTPException(404, "PDF file not found on disk.")
+
+    try:
+        png_bytes = await asyncio.to_thread(_render_pdf_page_png, pdf_path, page_number, highlight)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )

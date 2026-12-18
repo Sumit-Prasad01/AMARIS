@@ -16,8 +16,8 @@ logger = get_logger(__name__)
 _CACHE_TTL = 120  # 2 min rerank cache
 _MAX_CACHE_SIZE = 256
 
-# rerank cache: key → (results, timestamp)
-_cache: Dict[str, Tuple[List[str], float]] = {}
+# rerank cache: key → ([(orig_idx, text, score)], timestamp)
+_cache: Dict[str, Tuple[List[Tuple[int, str, float]], float]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -53,11 +53,14 @@ class _RerankerModel:
         return cls._instance
 
 
-def rerank_documents(query: str, docs: List[str], top_k: int = 5) -> List[str]:
-    if not docs:
+def rerank_documents_with_scores(
+    query: str, docs: List[str], top_k: int = 5
+) -> List[Tuple[int, str, float]]:
+    """Rerank docs and return top_k `(original_index, doc_text, score)` tuples."""
+    if not docs or top_k <= 0:
         return []
     if len(docs) <= top_k:
-        return docs
+        return [(idx, d, 1.0) for idx, d in enumerate(docs)]
 
     now = time.time()
     key = _cache_key(query, docs, top_k)
@@ -69,12 +72,16 @@ def rerank_documents(query: str, docs: List[str], top_k: int = 5) -> List[str]:
 
     model = _RerankerModel.get()
     pairs = [(query, d) for d in docs]
-    scores = []
+    scores: List[float] = []
     for i in range(0, len(pairs), BATCH_SIZE):
-        scores.extend(model.predict(pairs[i : i + BATCH_SIZE]))
+        scores.extend(float(s) for s in model.predict(pairs[i : i + BATCH_SIZE]))
 
-    ranked = sorted(zip(docs, scores), key=lambda x: x[1], reverse=True)
-    result = [doc for doc, _ in ranked[:top_k]]
+    ranked = sorted(
+        [(idx, d, s) for idx, (d, s) in enumerate(zip(docs, scores))],
+        key=lambda x: x[2],
+        reverse=True,
+    )
+    result = ranked[:top_k]
 
     with _cache_lock:
         if len(_cache) >= _MAX_CACHE_SIZE:
@@ -86,3 +93,7 @@ def rerank_documents(query: str, docs: List[str], top_k: int = 5) -> List[str]:
                 del _cache[oldest]
         _cache[key] = (result, now)
     return result
+
+
+def rerank_documents(query: str, docs: List[str], top_k: int = 5) -> List[str]:
+    return [doc for _, doc, _ in rerank_documents_with_scores(query, docs, top_k=top_k)]

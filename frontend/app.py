@@ -5,9 +5,11 @@ Modular single-page UI: auth → sidebar → upload → analysis → chat
 
 from __future__ import annotations
 
+import html
+import json
 import re
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Tuple
 
 import requests
 import sseclient
@@ -17,9 +19,11 @@ from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import LLM_OPTIONS, MAX_POLLS, POLL_INTERVAL
 
 from frontend.styles import GLOBAL_CSS, THINKING_HTML
-from frontend.auth_ui import render_login_page
-from frontend.sidebar_ui import render_sidebar
 from frontend.analysis_ui import render_analysis
+from frontend.auth_ui import render_login_page
+from frontend.export_ui import clean_paper_name
+from frontend.page_viewer import render_view_page_button
+from frontend.sidebar_ui import render_sidebar
 
 BACKEND = settings.BACKEND_ORIGIN_URL
 
@@ -295,22 +299,38 @@ def _fix_format(text: str) -> str:
     return text.strip()
 
 
-def _read_sse_stream(resp, placeholder) -> str:
+def _read_sse_stream(resp, placeholder) -> Tuple[str, List[Dict]]:
     full = ""
+    sources: List[Dict] = []
+    final_answer = ""
     for event in sseclient.SSEClient(resp).events():
         if event.data == "[DONE]":
             break
+        if event.event == "sources":
+            try:
+                payload = json.loads(event.data)
+                if isinstance(payload, dict):
+                    sources = list(payload.get("sources") or [])
+                    final_answer = str(payload.get("answer") or "")
+            except Exception:
+                pass
+            continue
+        if event.event and event.event != "message":
+            continue
         if event.data.startswith("[ERROR]"):
-            return event.data
+            return event.data, []
         full += event.data.replace(chr(160), " ")
         placeholder.markdown(full + "▌", unsafe_allow_html=True)
-    return full
+    return final_answer or full, sources
 
 
-def _stream_answer(cid: str, message: str, llm_id: str, allow_search: bool) -> str:
+def _stream_answer(
+    cid: str, message: str, llm_id: str, allow_search: bool
+) -> Tuple[str, List[Dict]]:
     placeholder = st.empty()
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
     full = ""
+    sources: List[Dict] = []
     try:
 
         def _open_stream():
@@ -325,21 +345,50 @@ def _stream_answer(cid: str, message: str, llm_id: str, allow_search: bool) -> s
         with _open_stream() as resp:
             if resp.status_code == 401 and _refresh_access_token():
                 with _open_stream() as retried:
-                    full = _read_sse_stream(retried, placeholder)
+                    full, sources = _read_sse_stream(retried, placeholder)
             else:
-                full = _read_sse_stream(resp, placeholder)
+                full, sources = _read_sse_stream(resp, placeholder)
             full = _fix_format(full)
         placeholder.markdown(full, unsafe_allow_html=True)
-        return full
+        return full, sources
     except Exception:
         r = _api(
             "post",
             f"/chats/{cid}/message",
             json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
         )
-        answer = r.json().get("answer", "Error.") if r else "Error."
+        data = r.json() if r else {}
+        answer = data.get("answer", "Error.")
+        sources = list(data.get("sources") or [])
         placeholder.markdown(answer, unsafe_allow_html=True)
-        return answer
+        return answer, sources
+
+
+def _render_sources_expander(chat_id: str, sources: List[Dict], msg_idx: int) -> None:
+    if not sources:
+        return
+    with st.expander(f"📚 Sources ({len(sources)})"):
+        for s_idx, src in enumerate(sources, 1):
+            cite_num = src.get("index", s_idx)
+            fname = html.escape(clean_paper_name(str(src.get("filename") or "Paper")))
+            page_num = src.get("page", 1)
+            snippet = str(src.get("snippet") or "").strip()
+            score = src.get("score")
+            score_txt = f" · score {score:.2f}" if isinstance(score, (int, float)) else ""
+            st.markdown(f"**[{cite_num}] {fname}** · p. {page_num}{score_txt}")
+            if snippet:
+                st.caption(snippet)
+            paper_id = str(src.get("paper_id") or "")
+            if paper_id and page_num:
+                render_view_page_button(
+                    BACKEND,
+                    _headers(),
+                    chat_id,
+                    paper_id,
+                    int(page_num),
+                    highlight=snippet,
+                    key=f"chat_{msg_idx}_{cite_num}_{s_idx}",
+                )
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -464,15 +513,18 @@ if chat.get("analyzed"):
         if analysis:
             st.session_state.analysis_cache[cid] = analysis
     if analysis:
-        render_analysis(analysis)
+        render_analysis(analysis, backend_url=BACKEND, headers=_headers(), chat_id=cid)
 
 # ── Chat history ──────────────────────────────────────────────────────────────
 st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
-for msg in chat["messages"]:
+for msg_idx, msg in enumerate(chat["messages"]):
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"], unsafe_allow_html=True)
-        if msg["role"] == "assistant" and msg.get("source"):
-            st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
+        if msg["role"] == "assistant":
+            if msg.get("sources"):
+                _render_sources_expander(cid, msg["sources"], msg_idx)
+            if msg.get("source"):
+                st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
 
 # ── Chat input ────────────────────────────────────────────────────────────────
 user_input = st.chat_input("Ask anything about your research paper …")
@@ -483,12 +535,14 @@ if user_input:
         st.markdown(user_input)
 
     with st.chat_message("assistant"):
-        answer = _stream_answer(
+        answer, sources = _stream_answer(
             cid,
             user_input,
             st.session_state.llm_id,
             st.session_state.allow_search,
         )
 
-    chat["messages"].append({"role": "assistant", "content": answer, "source": "stream"})
+    chat["messages"].append(
+        {"role": "assistant", "content": answer, "source": "stream", "sources": sources}
+    )
     st.rerun()

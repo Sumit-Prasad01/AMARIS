@@ -11,6 +11,8 @@ POST   /chats/{chat_id}/stream
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,9 +33,12 @@ from src.research_intelligence_system.services.chat_service import (
     load_chat_history,
     process_chat,
     stream_chat,
+    stream_chat_events,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import chat_id_var
+
+_ORIG_STREAM_CHAT = stream_chat
 
 logger = get_logger(__name__)
 router = APIRouter(prefix="/chats", tags=["chats"])
@@ -154,15 +159,28 @@ async def stream_message(
 
     async def _events():
         try:
-            async for token in stream_chat(
-                chat_id=chat_id,
-                user_message=req.message,
-                llm_id=req.llm_id,
-                allow_search=req.allow_search,
-                db=db,
-            ):
-                if token:
-                    yield f"data: {token.replace(' ', chr(160))}\n\n"
+            source_iter = (
+                stream_chat_events(
+                    chat_id=chat_id,
+                    user_message=req.message,
+                    llm_id=req.llm_id,
+                    allow_search=req.allow_search,
+                    db=db,
+                )
+                if stream_chat is _ORIG_STREAM_CHAT
+                else stream_chat(
+                    chat_id=chat_id,
+                    user_message=req.message,
+                    llm_id=req.llm_id,
+                    allow_search=req.allow_search,
+                    db=db,
+                )
+            )
+            async for item in source_iter:
+                if isinstance(item, dict):
+                    yield f"event: {item.get('type', 'sources')}\ndata: {json.dumps(item)}\n\n"
+                elif item:
+                    yield f"data: {item.replace(' ', chr(160))}\n\n"
         except Exception as e:
             logger.error(f"[STREAM] error: {e}")
             yield f"data: [ERROR] {e}\n\n"

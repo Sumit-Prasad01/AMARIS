@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
@@ -20,7 +20,9 @@ from src.research_intelligence_system.constants import (
     FINAL_TOP_K,
     RRF_K,
 )
-from src.research_intelligence_system.rag.reranker import rerank_documents
+from src.research_intelligence_system.rag.reranker import (
+    rerank_documents_with_scores,
+)
 from src.research_intelligence_system.rag.vector_store import _store, async_search_with_score
 from src.research_intelligence_system.utils.custom_exception import CustomException
 from src.research_intelligence_system.utils.logger import get_logger
@@ -226,13 +228,59 @@ async def _hybrid_fetch(
     return fused, graph_context or ""
 
 
+def _resolve_page_number(meta: Dict[str, Any]) -> int:
+    if meta.get("page_number") is not None:
+        return max(1, int(meta["page_number"]))
+    if meta.get("page") is not None:
+        return max(1, int(meta["page"]) + 1)
+    return 1
+
+
+def _build_sources_and_context(
+    ranked_items: List[Tuple[int, str, float]],
+    fused: List[Document],
+    graph_context: str,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    sources: List[Dict[str, Any]] = []
+    formatted_chunks: List[str] = []
+
+    for cite_idx, (doc_idx, text, score) in enumerate(ranked_items, start=1):
+        meta = dict(fused[doc_idx].metadata or {}) if 0 <= doc_idx < len(fused) else {}
+        page_num = _resolve_page_number(meta)
+        filename = str(meta.get("source_filename") or meta.get("filename") or "")
+        paper_id = str(meta.get("paper_id") or "")
+        chunk_id = str(meta.get("chunk_id") or f"{paper_id or 'paper'}:p{page_num}:c{cite_idx}")
+        snippet = " ".join(text.split())[:280]
+        sources.append(
+            {
+                "index": cite_idx,
+                "paper_id": paper_id,
+                "filename": filename,
+                "page": page_num,
+                "chunk_id": chunk_id,
+                "snippet": snippet,
+                "score": round(float(score), 4),
+            }
+        )
+        label = f"{filename}, p. {page_num}" if filename else f"p. {page_num}"
+        formatted_chunks.append(f"[{cite_idx}] ({label})\n{text}")
+
+    parts = []
+    if formatted_chunks:
+        parts.append("### Retrieved Chunks\n" + "\n\n".join(formatted_chunks))
+    if graph_context:
+        parts.append("### Knowledge Graph Context\n" + graph_context)
+    return "\n\n".join(parts), sources
+
+
 # ── Public async API ──────────────────────────────────────────────────────────
-async def retrieve_documents_async(
+async def retrieve_context_with_sources(
     query: str,
     chat_id: str,
     top_k: int = FINAL_TOP_K,
     paper_ids: Optional[List[str]] = None,
-) -> str:
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Retrieve context string plus structured per-chunk source provenance."""
     logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
     section = _infer_section(query)
@@ -240,23 +288,30 @@ async def retrieve_documents_async(
 
     if not fused and not graph_context:
         logger.warning("[RETRIEVER] no documents found")
-        return ""
+        return "", []
 
-    # rerank vector results
     loop = asyncio.get_running_loop()
     texts = [d.page_content for d in fused]
-    ranked = await loop.run_in_executor(_POOL, rerank_documents, query, texts, top_k)
+    ranked_items = await loop.run_in_executor(
+        _POOL, rerank_documents_with_scores, query, texts, top_k
+    )
+    logger.info(f"[RETRIEVER] {len(ranked_items)} chunks after rerank")
+    return _build_sources_and_context(ranked_items, fused, graph_context)
 
-    logger.info(f"[RETRIEVER] {len(ranked)} chunks after rerank")
 
-    # build final context — vector chunks + graph context
-    parts = []
-    if ranked:
-        parts.append("### Retrieved Chunks\n" + "\n\n".join(ranked))
-    if graph_context:
-        parts.append("### Knowledge Graph Context\n" + graph_context)
-
-    return "\n\n".join(parts)
+async def retrieve_documents_async(
+    query: str,
+    chat_id: str,
+    top_k: int = FINAL_TOP_K,
+    paper_ids: Optional[List[str]] = None,
+) -> str:
+    context, _ = await retrieve_context_with_sources(
+        query=query,
+        chat_id=chat_id,
+        top_k=top_k,
+        paper_ids=paper_ids,
+    )
+    return context
 
 
 # ── Cache management ──────────────────────────────────────────────────────────
