@@ -168,6 +168,11 @@ When GNU `make` is available, `make up && make api` and `make ui` wrap the comma
   .\.venv\Scripts\pytest.exe -m integration
   ```
 - **Coverage & lint:** `.\.venv\Scripts\pytest.exe --cov`, `.\.venv\Scripts\ruff.exe check .`, and `.pre-commit-config.yaml` (`ruff` hooks).
+- **Evaluation harness:** Run offline ablations and regenerate [docs/EVALUATION.md](docs/EVALUATION.md) with:
+  ```powershell
+  .\.venv\Scripts\python.exe -m evaluation.run --suite all --mode fake --update-docs
+  ```
+  Use `python -m evaluation.datasets.download_papers` to fetch the 16 open-access arXiv PDFs under `evaluation/datasets/pdfs/` (gitignored) before running `--mode live`.
 
 Open `http://localhost:8501`; FastAPI OpenAPI documentation is at `http://localhost:8000/docs`.
 

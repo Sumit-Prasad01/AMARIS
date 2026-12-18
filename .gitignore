@@ -149,4 +149,6 @@ hf_cache/
 
 AMARIS_IMPLEMENTATION_PLAN.md
 docs/*
+!docs/EVALUATION.md
+evaluation/datasets/pdfs/
 uv.lock

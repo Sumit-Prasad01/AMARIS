@@ -281,7 +281,7 @@ For production, replace Compose credentials and volumes with managed or hardened
 - `scripts/chronological_ingestion.py`: batching/ordered ingestion helper for graph-evolution experiments; it references evolution endpoints that are not registered in the current API routers.
 - `inference/summarization_model.py`: standalone FLAN-T5-small + LoRA abstract summarizer, separate from the BART/Groq web pipeline.
 - `inference/ner_model.py` and `inference/inference_classification_model.py`: standalone inference helpers, not wired into the API flow.
-- `evaluation/metrics.py`: evaluation metric utilities.
+- `evaluation/`: reproducible evaluation harness (`datasets/` benchmark JSONL files and arXiv downloader, `runners/` for retrieval/answer/triple/summary/cost ablations, and `run.py` CLI generating dated reports and `docs/EVALUATION.md`), sharing metrics with `src/research_intelligence_system/evaluation/metrics.py`.
 - `research/*.ipynb`: experiments and ablation notebooks.
 - `archive/template.py`: historical repository scaffold generator; not part of the web runtime.
 

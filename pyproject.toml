@@ -69,7 +69,7 @@ dev = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["api*", "frontend*", "src*"]
+include = ["api*", "evaluation*", "frontend*", "src*"]
 
 [tool.ruff]
 line-length = 100

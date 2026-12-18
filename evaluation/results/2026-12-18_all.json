@@ -1,0 +1,284 @@
+{
+  "metadata": {
+    "suite": "all",
+    "mode": "fake",
+    "seed": 42,
+    "git_commit": "a2d6431",
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-18T14:22:15.738015+00:00",
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "langchain-groq": "1.2.1",
+      "pydantic": "2.14.4"
+    }
+  },
+  "suites": {
+    "retrieval": {
+      "metadata": {
+        "suite": "retrieval",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "a2d6431",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-18T14:22:11.004870+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "embedder": "FakeEmbeddings(384d)",
+        "reranker": "FakeCrossEncoder(overlap)",
+        "top_k": 5,
+        "query_count": 20,
+        "corpus_chunks": 32
+      },
+      "metrics": {
+        "dense": {
+          "recall_at_5": 0.05,
+          "mrr": 0.0524,
+          "ndcg_at_5": 0.0215,
+          "page_recall_at_5": 0.65,
+          "latency_ms": 1.3555
+        },
+        "bm25": {
+          "recall_at_5": 0.875,
+          "mrr": 0.8404,
+          "ndcg_at_5": 0.8297,
+          "page_recall_at_5": 0.975,
+          "latency_ms": 0.1224
+        },
+        "hybrid_rrf": {
+          "recall_at_5": 0.3,
+          "mrr": 0.2017,
+          "ndcg_at_5": 0.1796,
+          "page_recall_at_5": 0.675,
+          "latency_ms": 1.4955
+        },
+        "hybrid_rerank": {
+          "recall_at_5": 0.45,
+          "mrr": 0.2651,
+          "ndcg_at_5": 0.284,
+          "page_recall_at_5": 0.725,
+          "latency_ms": 1.5902
+        },
+        "hybrid_rerank_graph": {
+          "recall_at_5": 0.5,
+          "mrr": 0.3943,
+          "ndcg_at_5": 0.3856,
+          "page_recall_at_5": 0.775,
+          "latency_ms": 1.6477
+        }
+      },
+      "markdown": "| Strategy | Recall@5 | MRR | nDCG@5 | PageRecall@5 | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| dense | 0.050 | 0.052 | 0.021 | 0.650 | 1.36 |\n| bm25 | 0.875 | 0.840 | 0.830 | 0.975 | 0.12 |\n| hybrid_rrf | 0.300 | 0.202 | 0.180 | 0.675 | 1.50 |\n| hybrid_rerank | 0.450 | 0.265 | 0.284 | 0.725 | 1.59 |\n| hybrid_rerank_graph | 0.500 | 0.394 | 0.386 | 0.775 | 1.65 |"
+    },
+    "answer": {
+      "metadata": {
+        "suite": "answer",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "a2d6431",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-18T14:22:11.067817+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "answer_model": "FakeLLM(deterministic)",
+        "judge_model": "FakeLLM(deterministic)",
+        "judge_prompt_version": "qa-judge-v1",
+        "temperature": 0.0,
+        "query_count": 20
+      },
+      "metrics": {
+        "rag_only": {
+          "faithfulness": 0.95,
+          "answer_relevance": 0.9,
+          "context_precision": 0.92,
+          "context_recall": 0.88,
+          "token_f1": 0.4233,
+          "latency_ms": 0.0332
+        },
+        "rag_plus_web": {
+          "faithfulness": 0.92,
+          "answer_relevance": 0.93,
+          "context_precision": 0.85,
+          "context_recall": 0.94,
+          "token_f1": 0.4233,
+          "latency_ms": 0.0321
+        }
+      },
+      "markdown": "| Config | Faithfulness | Relevance | Ctx Precision | Ctx Recall | Token F1 | Latency (ms) |\n| --- | --- | --- | --- | --- | --- | --- |\n| rag_only | 0.950 | 0.900 | 0.920 | 0.880 | 0.423 | 0.03 |\n| rag_plus_web | 0.920 | 0.930 | 0.850 | 0.940 | 0.423 | 0.03 |"
+    },
+    "triples": {
+      "metadata": {
+        "suite": "triples",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "a2d6431",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-18T14:22:11.151044+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "model": "FakeLLM + FakeCrossEncoder",
+        "paper_count": 5
+      },
+      "metrics": {
+        "before_filter": {
+          "precision": 0.2667,
+          "recall": 0.2667,
+          "f1": 0.2667
+        },
+        "after_filter": {
+          "precision": 0.4,
+          "recall": 0.2667,
+          "f1": 0.32,
+          "avg_kept": 2.0,
+          "avg_removed": 1.0
+        },
+        "latency_ms": 5.1103
+      },
+      "markdown": "| Stage | Precision | Recall | F1 | Avg Removed | Latency (ms) |\n| --- | --- | --- | --- | --- | --- |\n| before_filter | 0.267 | 0.267 | 0.267 | - | 5.1 |\n| after_filter | 0.400 | 0.267 | 0.320 | 1.00 | 5.1 |"
+    },
+    "summary": {
+      "metadata": {
+        "suite": "summary",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "a2d6431",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-18T14:22:11.453359+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "llm_id": "llama-3.1-8b-instant",
+        "embedder": "FakeEmbeddings(384d)",
+        "paper_count": 16
+      },
+      "metrics": {
+        "bart_only": {
+          "rouge_1": 0.5341,
+          "rouge_2": 0.2845,
+          "rouge_l": 0.4497,
+          "semantic_sim": 0.0188,
+          "faithfulness": 1.0,
+          "latency_ms": 0.0038
+        },
+        "groq_only": {
+          "rouge_1": 0.1457,
+          "rouge_2": 0.0521,
+          "rouge_l": 0.1228,
+          "semantic_sim": 0.0153,
+          "faithfulness": 0.75,
+          "latency_ms": 0.034
+        },
+        "bart_plus_groq": {
+          "rouge_1": 0.3542,
+          "rouge_2": 0.1756,
+          "rouge_l": 0.2914,
+          "semantic_sim": 0.0091,
+          "faithfulness": 1.0,
+          "latency_ms": 4.0857
+        },
+        "bart_plus_groq_critic": {
+          "rouge_1": 0.1457,
+          "rouge_2": 0.0521,
+          "rouge_l": 0.1228,
+          "semantic_sim": 0.0153,
+          "faithfulness": 0.75,
+          "latency_ms": 9.7585
+        }
+      },
+      "markdown": "| Config | ROUGE-1 | ROUGE-2 | ROUGE-L | Semantic Sim | Faithfulness | Latency (ms) |\n| --- | --- | --- | --- | --- | --- | --- |\n| bart_only | 0.534 | 0.284 | 0.450 | 0.019 | 1.000 | 0.0 |\n| groq_only | 0.146 | 0.052 | 0.123 | 0.015 | 0.750 | 0.0 |\n| bart_plus_groq | 0.354 | 0.176 | 0.291 | 0.009 | 1.000 | 4.1 |\n| bart_plus_groq_critic | 0.146 | 0.052 | 0.123 | 0.015 | 0.750 | 9.8 |"
+    },
+    "cost": {
+      "metadata": {
+        "suite": "cost",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "a2d6431",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-18T14:22:15.674746+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "llm_id": "llama-3.1-8b-instant",
+        "paper_count": 2
+      },
+      "metrics": {
+        "entity_extraction": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 257.5
+        },
+        "summarization": {
+          "avg_duration_ms": 7.5,
+          "avg_tokens": 197.0
+        },
+        "critic": {
+          "avg_duration_ms": 8.0,
+          "avg_tokens": 147.0
+        },
+        "hallucination_detection": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "triple_extraction": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 542.5
+        },
+        "triple_filter": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "knowledge_graph": {
+          "avg_duration_ms": 2039.0,
+          "avg_tokens": 0.0
+        },
+        "similar_papers": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "gap_detection": {
+          "avg_duration_ms": 8.0,
+          "avg_tokens": 352.0
+        },
+        "gap_scoring": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "graph_evolution": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "comparison": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 0.0
+        },
+        "literature_review": {
+          "avg_duration_ms": 0.0,
+          "avg_tokens": 383.0
+        }
+      },
+      "markdown": "| Stage | Avg Duration (ms) | Avg Groq Tokens |\n| --- | --- | --- |\n| entity_extraction | 0.00 | 257.5 |\n| summarization | 7.50 | 197.0 |\n| critic | 8.00 | 147.0 |\n| hallucination_detection | 0.00 | 0.0 |\n| triple_extraction | 0.00 | 542.5 |\n| triple_filter | 0.00 | 0.0 |\n| knowledge_graph | 2039.00 | 0.0 |\n| similar_papers | 0.00 | 0.0 |\n| gap_detection | 8.00 | 352.0 |\n| gap_scoring | 0.00 | 0.0 |\n| graph_evolution | 0.00 | 0.0 |\n| comparison | 0.00 | 0.0 |\n| literature_review | 0.00 | 383.0 |"
+    }
+  }
+}
