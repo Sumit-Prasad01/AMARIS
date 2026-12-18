@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
@@ -78,13 +79,13 @@ def create_token(user_id: str, email: str, username: str) -> str:
     jti = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     payload = {
-        "sub":      user_id,
-        "email":    email,
+        "sub": user_id,
+        "email": email,
         "username": username,
-        "type":     "access",
-        "jti":      jti,
-        "iat":      now,
-        "exp":      now + timedelta(minutes=ACCESS_TTL),
+        "type": "access",
+        "jti": jti,
+        "iat": now,
+        "exp": now + timedelta(minutes=ACCESS_TTL),
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
 
@@ -93,13 +94,13 @@ async def create_refresh_token(user_id: str, email: str, username: str) -> str:
     jti = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     payload = {
-        "sub":      user_id,
-        "email":    email,
+        "sub": user_id,
+        "email": email,
         "username": username,
-        "type":     "refresh",
-        "jti":      jti,
-        "iat":      now,
-        "exp":      now + timedelta(minutes=REFRESH_TTL),
+        "type": "refresh",
+        "jti": jti,
+        "iat": now,
+        "exp": now + timedelta(minutes=REFRESH_TTL),
     }
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm=ALGORITHM)
     await store_refresh_token(jti, user_id, REFRESH_TTL * 60)
@@ -141,9 +142,7 @@ async def rotate_refresh_token(refresh_token: str) -> Optional[Tuple[str, str]]:
 
 
 # ── Register ──────────────────────────────────────────────────────────────────
-async def register_user(
-    db: AsyncSession, email: str, username: str, password: str
-) -> User:
+async def register_user(db: AsyncSession, email: str, username: str, password: str) -> User:
     validate_password_strength(password)
     existing = await db.scalar(select(User).where(User.email == email))
     if existing:
@@ -153,7 +152,8 @@ async def register_user(
     if existing_username:
         raise ValueError("Username already taken.")
 
-    user = User(email=email, username=username, password=hash_password(password))
+    hashed_pw = await asyncio.to_thread(hash_password, password)
+    user = User(email=email, username=username, password=hashed_pw)
     db.add(user)
     await db.commit()
     await db.refresh(user)
@@ -162,16 +162,12 @@ async def register_user(
 
 
 # ── Login ─────────────────────────────────────────────────────────────────────
-async def login_user(
-    db: AsyncSession, email: str, password: str
-) -> Optional[str]:
-    user = await db.scalar(
-        select(User).where(User.email == email, User.is_active == True)
-    )
+async def login_user(db: AsyncSession, email: str, password: str) -> Optional[str]:
+    user = await db.scalar(select(User).where(User.email == email, User.is_active.is_(True)))
     if not user:
-        verify_password(password, _get_dummy_hash())
+        await asyncio.to_thread(verify_password, password, _get_dummy_hash())
         return None
-    if not verify_password(password, user.password):
+    if not await asyncio.to_thread(verify_password, password, user.password):
         return None
     return create_token(str(user.id), user.email, user.username)
 
@@ -180,7 +176,8 @@ async def login_user(
 async def logout_user(token: str, refresh_token: Optional[str] = None) -> None:
     try:
         payload = jwt.decode(
-            token, settings.SECRET_KEY,
+            token,
+            settings.SECRET_KEY,
             algorithms=[ALGORITHM],
             options={"verify_exp": False},
         )

@@ -58,7 +58,7 @@ def _key(chat_id: str) -> str:
 
 async def push_message(chat_id: str, role: str, content: str) -> None:
     """Append message and keep only last MAX_MEMORY_MSGS — uses pipeline for 1 round trip."""
-    r   = await get_redis()
+    r = await get_redis()
     key = _key(chat_id)
     msg = json.dumps({"role": role, "content": content})
     async with r.pipeline(transaction=True) as pipe:
@@ -69,7 +69,7 @@ async def push_message(chat_id: str, role: str, content: str) -> None:
 
 
 async def get_memory(chat_id: str) -> List[dict]:
-    r   = await get_redis()
+    r = await get_redis()
     raw = await r.lrange(_key(chat_id), 0, -1)
     return [json.loads(m) for m in raw]
 
@@ -88,6 +88,7 @@ async def blocklist_token(jti: str, ttl_seconds: int) -> None:
 async def is_token_blocked(jti: str) -> bool:
     r = await get_redis()
     return await r.exists(f"blocklist:{jti}") == 1
+
 
 # ── Refresh tokens ────────────────────────────────────────────────────────────
 async def store_refresh_token(jti: str, user_id: str, ttl_seconds: int) -> None:
@@ -113,16 +114,19 @@ async def revoke_refresh_token(jti: str) -> None:
 
 
 # ── Rate limiting & login protection ──────────────────────────────────────────
+async def _incr_with_ttl(r: aioredis.Redis, key: str, window_seconds: int) -> Tuple[int, int]:
+    count = int(await r.incr(key))
+    if count == 1:
+        await r.expire(key, window_seconds)
+    ttl_val = int(await r.ttl(key))
+    return count, ttl_val if ttl_val > 0 else window_seconds
+
+
 async def check_rate_limit(bucket: str, limit: int, window_seconds: int) -> Tuple[bool, int]:
     """Fixed-window Redis rate limiter returning (allowed, retry_after_seconds)."""
     try:
         r = await get_redis()
-        key = f"rl:{bucket}"
-        count = int(await r.incr(key))
-        if count == 1:
-            await r.expire(key, window_seconds)
-        ttl_val = int(await r.ttl(key))
-        retry_after = ttl_val if ttl_val > 0 else window_seconds
+        count, retry_after = await _incr_with_ttl(r, f"rl:{bucket}", window_seconds)
         return count <= limit, retry_after
     except Exception as e:
         logger.warning(f"[RATE LIMIT] Redis unavailable for {bucket}, allowing request: {e}")
@@ -147,12 +151,7 @@ async def record_login_failure(
 ) -> Tuple[int, int]:
     try:
         r = await get_redis()
-        rkey = f"login_fail:{key}"
-        count = int(await r.incr(rkey))
-        if count == 1:
-            await r.expire(rkey, window_seconds)
-        ttl_val = int(await r.ttl(rkey))
-        return count, ttl_val if ttl_val > 0 else window_seconds
+        return await _incr_with_ttl(r, f"login_fail:{key}", window_seconds)
     except Exception as e:
         logger.warning(f"[LOGIN LOCKOUT] Redis write failed: {e}")
         return 0, 0

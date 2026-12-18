@@ -3,9 +3,9 @@ comparison_agent.py — LangGraph-based comparison agent
 1 paper  → web-augmented comparison (arXiv + Tavily)
 2+ papers → direct paper vs paper comparison
 """
+
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, TypedDict
@@ -22,24 +22,28 @@ from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
     run_in_context,
 )
+from src.research_intelligence_system.utils.text_utils import (
+    clean_paper_title,
+    parse_llm_json,
+)
 
 logger = get_logger(__name__)
 
 
 # ── State ─────────────────────────────────────────────────────────────────────
 class ComparisonState(TypedDict):
-    chat_id:          str
-    llm_id:           str
-    paper_analyses:   List[Any]
-    use_web:          bool
-    web_papers:       List[Dict]
+    chat_id: str
+    llm_id: str
+    paper_analyses: List[Any]
+    use_web: bool
+    web_papers: List[Dict]
     comparison_table: Dict[str, Any]
-    ranking:          str
+    ranking: str
     evolution_trends: str
-    positioning:      str
-    web_papers_used:  List[Dict]
-    retry_count:      int
-    error:            str
+    positioning: str
+    web_papers_used: List[Dict]
+    retry_count: int
+    error: str
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
@@ -49,33 +53,49 @@ def _get_llm(llm_id: str) -> ChatGroq:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _clean_title(filename: str) -> str:
-    name = filename or "Uploaded Paper"
-    name = re.sub(r'^[a-f0-9]{32}_', '', name)
-    name = re.sub(r'\.pdf$', '', name, flags=re.IGNORECASE)
-    name = name.replace("_", " ").strip()
-    return name or "Uploaded Paper"
+    return clean_paper_title(filename, default="Uploaded Paper")
 
 
 # ── Score extraction ──────────────────────────────────────────────────────────
 # Compiled at module level (one-time cost).
 # Fires on benchmark score sentences even when metrics=[] from extraction.
 _SCORE_PATTERNS = re.compile(
-    r'\b\d+\.?\d*\s*(?:BLEU|bleu)\b'
-    r'|\bBLEU\s+(?:score\s+)?(?:of\s+)?\d+\.?\d*'
-    r'|\b\d+\.?\d*\s*(?:top-1|top-5|mAP|IoU|WER|CER|ROUGE|BERTScore|perplexity)\b'
-    r'|\bscore\s+of\s+\d+\.?\d*'
-    r'|\b\d+\.?\d*\s*(?:%|percent)\s+(?:accuracy|precision|recall|F1)'
-    r'|\bF1\s+(?:score\s+)?(?:of\s+)?\d+\.?\d*'
-    r'|\baccuracy\s+(?:of\s+)?\d+\.?\d*',
+    r"\b\d+\.?\d*\s*(?:BLEU|bleu)\b"
+    r"|\bBLEU\s+(?:score\s+)?(?:of\s+)?\d+\.?\d*"
+    r"|\b\d+\.?\d*\s*(?:top-1|top-5|mAP|IoU|WER|CER|ROUGE|BERTScore|perplexity)\b"
+    r"|\bscore\s+of\s+\d+\.?\d*"
+    r"|\b\d+\.?\d*\s*(?:%|percent)\s+(?:accuracy|precision|recall|F1)"
+    r"|\bF1\s+(?:score\s+)?(?:of\s+)?\d+\.?\d*"
+    r"|\baccuracy\s+(?:of\s+)?\d+\.?\d*",
     re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+_NUMBER_RE = re.compile(r"\b\d+\.?\d*\b")
+_YEAR_ENTITY_RE = re.compile(r"^(?:19|20)\d{2}$")
+_YEAR_SEARCH_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+_ALL_YEARS_RE = re.compile(r"\b(20\d{2}|19\d{2})\b")
+_CITATION_PATTERNS = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\((?:[^)]*?)(\b(?:19|20)\d{2}\b)(?:[^)]*?)\)",  # (Vaswani et al., 2017)
+        r"et\s+al[.,][,\s]+(\b(?:19|20)\d{2}\b)",  # et al., 2017
+        r"et\s+al[.,]\s+(\b(?:19|20)\d{2}\b)",  # et al. 2017
+        r"published\s+(?:in\s+)?(\b(?:19|20)\d{2}\b)",  # published in 2017
+        r"introduced\s+in\s+(\b(?:19|20)\d{2}\b)",  # introduced in 2017
+        r"proposed\s+(?:in\s+)?(\b(?:19|20)\d{2}\b)",  # proposed in 2017
+        r"(?:^|[,.\s])in\s+(\b(?:20\d{2}|19[89]\d)\b)(?:[,.\s]|$)",  # "in 2017,"
+        r"arXiv:\d{4}\.\d{4,5}[v\d]*\s*\((\b20\d{2}\b)\)",  # arXiv:2402.17764 (2024)
+        r"\b(20\d{2})\b[,\s]+(?:Microsoft|Google|Meta|Apple|OpenAI|DeepMind|Anthropic)",
+        r"(?:paper|work|model|system)\s+(?:from|of)\s+(\b20\d{2}\b)",
+    )
 )
 
 
 def _extract_key_results(
-    summary:  str,
-    metrics:  List[str],
+    summary: str,
+    metrics: List[str],
     datasets: List[str],
-    triples:  Optional[List[Dict]] = None,
+    triples: Optional[List[Dict]] = None,
 ) -> str:
     """
     Extract key numeric results from multiple sources, in priority order.
@@ -102,7 +122,7 @@ def _extract_key_results(
             result_sentences.append(s)
 
     if summary:
-        sentences = re.split(r'(?<=[.!?])\s+', summary.strip())
+        sentences = _SENTENCE_SPLIT_RE.split(summary.strip())
 
         # Layer 1
         for sent in sentences:
@@ -120,8 +140,8 @@ def _extract_key_results(
 
         if known_terms:
             for sent in sentences:
-                has_number = bool(re.search(r'\b\d+\.?\d*\b', sent))
-                has_term   = any(kw in sent.lower() for kw in known_terms if len(kw) >= 3)
+                has_number = bool(_NUMBER_RE.search(sent))
+                has_term = any(kw in sent.lower() for kw in known_terms if len(kw) >= 3)
                 if has_number and has_term and len(sent) < 300:
                     _add(sent)
 
@@ -150,7 +170,7 @@ def _extract_year(entities: Dict, summary: str) -> str:
     """
     # Stage 1
     year_from_entities = str(entities.get("year", "") or "").strip()
-    if re.match(r'^(?:19|20)\d{2}$', year_from_entities):
+    if _YEAR_ENTITY_RE.match(year_from_entities):
         return year_from_entities
 
     if not summary:
@@ -159,33 +179,19 @@ def _extract_year(entities: Dict, summary: str) -> str:
     # Build exclusion set from dataset names to avoid "WMT 2014" → "2014"
     dataset_years: set = set()
     for d in entities.get("datasets", []):
-        m = re.search(r'\b(?:19|20)\d{2}\b', d)
+        m = _YEAR_SEARCH_RE.search(d)
         if m:
             dataset_years.add(m.group())
 
     # Stage 2: citation-context patterns, ordered by specificity
-    citation_patterns = [
-        r'\((?:[^)]*?)(\b(?:19|20)\d{2}\b)(?:[^)]*?)\)',       # (Vaswani et al., 2017)
-        r'et\s+al[.,][,\s]+(\b(?:19|20)\d{2}\b)',               # et al., 2017
-        r'et\s+al[.,]\s+(\b(?:19|20)\d{2}\b)',                  # et al. 2017
-        r'published\s+(?:in\s+)?(\b(?:19|20)\d{2}\b)',          # published in 2017
-        r'introduced\s+in\s+(\b(?:19|20)\d{2}\b)',              # introduced in 2017
-        r'proposed\s+(?:in\s+)?(\b(?:19|20)\d{2}\b)',           # proposed in 2017
-        r'(?:^|[,.\s])in\s+(\b(?:20\d{2}|19[89]\d)\b)(?:[,.\s]|$)',  # "in 2017,"
-        # New patterns for papers that don't use traditional citation style
-        r'arXiv:\d{4}\.\d{4,5}[v\d]*\s*\((\b20\d{2}\b)\)',    # arXiv:2402.17764 (2024)
-        r'\b(20\d{2})\b[,\s]+(?:Microsoft|Google|Meta|Apple|OpenAI|DeepMind|Anthropic)',
-        r'(?:paper|work|model|system)\s+(?:from|of)\s+(\b20\d{2}\b)',
-    ]
-
-    for pattern in citation_patterns:
-        for m in re.finditer(pattern, summary, re.IGNORECASE):
+    for pattern in _CITATION_PATTERNS:
+        for m in pattern.finditer(summary):
             year = m.group(1)
             if year not in dataset_years:
                 return year
 
     # Stage 3: last-resort — most frequent year in summary not matching dataset year
-    all_years = re.findall(r'\b(20\d{2}|19\d{2})\b', summary)
+    all_years = _ALL_YEARS_RE.findall(summary)
     valid = [y for y in all_years if y not in dataset_years]
     if valid:
         return Counter(valid).most_common(1)[0][0]
@@ -344,9 +350,9 @@ def _fetch_web_papers_node(state: ComparisonState) -> ComparisonState:
     if not analyses:
         return {**state, "error": "no paper analyses found"}
 
-    paper    = analyses[0]
+    paper = analyses[0]
     entities = paper.entities or {}
-    title    = _clean_title(paper.filename or "")
+    title = _clean_title(paper.filename or "")
     web_papers: List[Dict] = []
 
     # ── arXiv via search_by_entities ─────────────────────────────────────────
@@ -354,18 +360,20 @@ def _fetch_web_papers_node(state: ComparisonState) -> ComparisonState:
         import asyncio
         from src.research_intelligence_system.tools.arxiv_service import ArxivService
 
-        loop         = asyncio.new_event_loop()
-        arxiv_papers = loop.run_until_complete(
-            ArxivService().search_by_entities(
-                models      = entities.get("models",   []),
-                datasets    = entities.get("datasets", []),
-                methods     = entities.get("methods",  []),
-                tasks       = entities.get("tasks",    []),
-                title       = title,
-                max_results = 5,
+        loop = asyncio.new_event_loop()
+        try:
+            arxiv_papers = loop.run_until_complete(
+                ArxivService().search_by_entities(
+                    models=entities.get("models", []),
+                    datasets=entities.get("datasets", []),
+                    methods=entities.get("methods", []),
+                    tasks=entities.get("tasks", []),
+                    title=title,
+                    max_results=5,
+                )
             )
-        )
-        loop.close()
+        finally:
+            loop.close()
         web_papers.extend(arxiv_papers)
         logger.info(f"[COMPARISON] arXiv: {len(arxiv_papers)} papers")
     except Exception as e:
@@ -375,19 +383,22 @@ def _fetch_web_papers_node(state: ComparisonState) -> ComparisonState:
     try:
         from src.research_intelligence_system.tools.web_search import sync_web_search
 
-        title_words   = set(title.lower().split())
+        title_words = set(title.lower().split())
         unique_models = [
-            m for m in entities.get("models", [])[:2]
+            m
+            for m in entities.get("models", [])[:2]
             if m.lower() not in title_words and m.lower() not in title.lower()
         ]
         tavily_query = f"research papers similar to {title} {' '.join(unique_models[:2])}".strip()
-        web_text     = sync_web_search(tavily_query)
+        web_text = sync_web_search(tavily_query)
         if web_text:
-            web_papers.append({
-                "title":    "Web Search Results",
-                "abstract": web_text[:800],
-                "source":   "tavily",
-            })
+            web_papers.append(
+                {
+                    "title": "Web Search Results",
+                    "abstract": web_text[:800],
+                    "source": "tavily",
+                }
+            )
         logger.info(f"[WEB SEARCH] query={tavily_query!r:.80}")
     except Exception as e:
         logger.warning(f"[COMPARISON] Tavily failed: {e}")
@@ -401,22 +412,21 @@ def _compare_node(state: ComparisonState) -> ComparisonState:
 
     analyses = state["paper_analyses"]
     if not analyses:
-        return {**state, "error": "no papers to compare",
-                "retry_count": state["retry_count"] + 1}
+        return {**state, "error": "no papers to compare", "retry_count": state["retry_count"] + 1}
 
     if state["use_web"]:
-        paper           = analyses[0]
-        entities        = paper.entities or {}
-        title           = _clean_title(paper.filename or "")
+        paper = analyses[0]
+        entities = paper.entities or {}
+        title = _clean_title(paper.filename or "")
         refined_summary = paper.refined_summary or ""
-        triples         = list(getattr(paper, "triples", None) or [])
+        triples = list(getattr(paper, "triples", None) or [])
 
-        year        = _extract_year(entities, refined_summary)
+        year = _extract_year(entities, refined_summary)
         key_results = _extract_key_results(
-            summary  = refined_summary,
-            metrics  = entities.get("metrics",  []),
-            datasets = entities.get("datasets", []),
-            triples  = triples,
+            summary=refined_summary,
+            metrics=entities.get("metrics", []),
+            datasets=entities.get("datasets", []),
+            triples=triples,
         )
         if not key_results:
             key_results = (
@@ -428,112 +438,104 @@ def _compare_node(state: ComparisonState) -> ComparisonState:
         # arXiv entries go into the RELATED PAPERS block as structured paper list.
         # Tavily entry goes into a separate ADDITIONAL WEB CONTEXT block explicitly
         # labelled to prevent the LLM from creating a table row for it.
-        all_web     = state.get("web_papers", [])
-        arxiv_only  = [p for p in all_web if p.get("source") == "arxiv"]
+        all_web = state.get("web_papers", [])
+        arxiv_only = [p for p in all_web if p.get("source") == "arxiv"]
         tavily_blob = next((p for p in all_web if p.get("source") == "tavily"), None)
 
-        web_papers_text = "\n".join([
-            f"- {p.get('title', 'Unknown')} ({p.get('year', 'N/A')}): "
-            f"{p.get('abstract', '')[:300]}"
-            for p in arxiv_only
-        ]) or "No arXiv papers retrieved."
+        web_papers_text = (
+            "\n".join(
+                [
+                    f"- {p.get('title', 'Unknown')} ({p.get('year', 'N/A')}): "
+                    f"{p.get('abstract', '')[:300]}"
+                    for p in arxiv_only
+                ]
+            )
+            or "No arXiv papers retrieved."
+        )
 
         tavily_context = (
-            "\n\nADDITIONAL WEB CONTEXT "
-            "(background information only — do NOT create a table row for this):\n"
-            + tavily_blob["abstract"][:600]
-        ) if tavily_blob else ""
+            (
+                "\n\nADDITIONAL WEB CONTEXT "
+                "(background information only — do NOT create a table row for this):\n"
+                + tavily_blob["abstract"][:600]
+            )
+            if tavily_blob
+            else ""
+        )
 
         prompt = _WEB_COMPARISON_PROMPT.format(
-            title          = title,
-            year           = year,
-            summary        = refined_summary[:1500],
-            key_results    = key_results,
-            models         = ", ".join(entities.get("models",   [])[:8]),
-            datasets       = ", ".join(entities.get("datasets", [])[:8]),
-            metrics        = ", ".join(entities.get("metrics",  [])[:8]),
-            methods        = ", ".join(entities.get("methods",  [])[:8]),
-            web_papers     = web_papers_text,
-            tavily_context = tavily_context,
+            title=title,
+            year=year,
+            summary=refined_summary[:1500],
+            key_results=key_results,
+            models=", ".join(entities.get("models", [])[:8]),
+            datasets=", ".join(entities.get("datasets", [])[:8]),
+            metrics=", ".join(entities.get("metrics", [])[:8]),
+            methods=", ".join(entities.get("methods", [])[:8]),
+            web_papers=web_papers_text,
+            tavily_context=tavily_context,
         )
 
     else:
         papers_text = ""
         for i, paper in enumerate(analyses, 1):
-            entities        = paper.entities or {}
-            title           = _clean_title(paper.filename or f"Paper {i}")
+            entities = paper.entities or {}
+            title = _clean_title(paper.filename or f"Paper {i}")
             refined_summary = paper.refined_summary or ""
-            triples         = list(getattr(paper, "triples", None) or [])
+            triples = list(getattr(paper, "triples", None) or [])
 
-            year        = _extract_year(entities, refined_summary)
+            year = _extract_year(entities, refined_summary)
             key_results = _extract_key_results(
-                summary  = refined_summary,
-                metrics  = entities.get("metrics",  []),
-                datasets = entities.get("datasets", []),
-                triples  = triples,
+                summary=refined_summary,
+                metrics=entities.get("metrics", []),
+                datasets=entities.get("datasets", []),
+                triples=triples,
             )
             papers_text += (
                 f"\nPaper {i}: {title} ({year})\n"
                 f"Summary:     {refined_summary[:600]}\n"
                 f"Key Results: {key_results or 'not explicitly stated'}\n"
-                f"Models:      {', '.join(entities.get('models',   [])[:5])}\n"
+                f"Models:      {', '.join(entities.get('models', [])[:5])}\n"
                 f"Datasets:    {', '.join(entities.get('datasets', [])[:5])}\n"
-                f"Metrics:     {', '.join(entities.get('metrics',  [])[:5])}\n"
-                f"Methods:     {', '.join(entities.get('methods',  [])[:5])}\n---"
+                f"Metrics:     {', '.join(entities.get('metrics', [])[:5])}\n"
+                f"Methods:     {', '.join(entities.get('methods', [])[:5])}\n---"
             )
 
         prompt = _DIRECT_COMPARISON_PROMPT.format(
-            n      = len(analyses),
-            papers = papers_text,
+            n=len(analyses),
+            papers=papers_text,
         )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
     sync_wait_for_groq(state["llm_id"], "comparison")
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         notify_groq_complete()
         record_llm_usage(state["llm_id"], response)
 
-        raw = response.content.strip()
-        raw = re.sub(r'```(?:json)?\s*', '', raw)
-        raw = re.sub(r'```\s*$',         '', raw, flags=re.MULTILINE)
-        raw = raw.strip()
+        result = parse_llm_json(response.content.strip(), fix_single_quotes=False)
 
-        result = None
-        try:
-            result = json.loads(raw)
-        except json.JSONDecodeError:
-            pass
-
-        if result is None:
-            json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-            if not json_match:
-                raise ValueError("No JSON in comparison response")
-            cleaned = json_match.group()
-            cleaned = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', ' ', cleaned)
-            result  = json.loads(cleaned)
-
-        ranking_str  = result.get("ranking", "")
+        ranking_str = result.get("ranking", "")
         papers_count = ranking_str.count(",") + 1 if ranking_str else 0
         logger.info(f"[COMPARISON] done ✅ {papers_count} papers ranked")
 
         return {
             **state,
             "comparison_table": result.get("comparison_table", {}),
-            "ranking":          result.get("ranking",          ""),
+            "ranking": result.get("ranking", ""),
             "evolution_trends": result.get("evolution_trends", ""),
-            "positioning":      result.get("positioning",      ""),
-            "web_papers_used":  result.get("web_papers_used",  state.get("web_papers", [])),
-            "error":            "",
+            "positioning": result.get("positioning", ""),
+            "web_papers_used": result.get("web_papers_used", state.get("web_papers", [])),
+            "error": "",
         }
 
     except Exception as e:
         notify_groq_complete()
-        logger.warning(f"[COMPARISON] failed attempt {state['retry_count']+1}: {e}")
+        logger.warning(f"[COMPARISON] failed attempt {state['retry_count'] + 1}: {e}")
         return {
             **state,
-            "error":       str(e),
+            "error": str(e),
             "retry_count": state["retry_count"] + 1,
         }
 
@@ -549,13 +551,17 @@ def _should_retry(state: ComparisonState) -> str:
 def _build_graph():
     graph = StateGraph(ComparisonState)
     graph.add_node("fetch_web", _fetch_web_papers_node)
-    graph.add_node("compare",   _compare_node)
+    graph.add_node("compare", _compare_node)
     graph.set_entry_point("fetch_web")
     graph.add_edge("fetch_web", "compare")
-    graph.add_conditional_edges("compare", _should_retry, {
-        "compare": "compare",
-        END:       END,
-    })
+    graph.add_conditional_edges(
+        "compare",
+        _should_retry,
+        {
+            "compare": "compare",
+            END: END,
+        },
+    )
     return graph.compile()
 
 
@@ -564,43 +570,40 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class ComparisonAgent:
-
     def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
         self.llm_id = llm_id
 
     async def compare(
         self,
-        chat_id:        str,
+        chat_id: str,
         paper_analyses: List[Any],
-        use_web:        bool = False,
+        use_web: bool = False,
     ) -> Dict[str, Any]:
         """
         _compare_node is self-throttling (sync_wait_for_groq + notify_groq_complete).
         The orchestrator must NOT call notify_groq_complete() after this method.
         """
         initial_state: ComparisonState = {
-            "chat_id":          chat_id,
-            "llm_id":           self.llm_id,
-            "paper_analyses":   paper_analyses,
-            "use_web":          use_web,
-            "web_papers":       [],
+            "chat_id": chat_id,
+            "llm_id": self.llm_id,
+            "paper_analyses": paper_analyses,
+            "use_web": use_web,
+            "web_papers": [],
             "comparison_table": {},
-            "ranking":          "",
+            "ranking": "",
             "evolution_trends": "",
-            "positioning":      "",
-            "web_papers_used":  [],
-            "retry_count":      0,
-            "error":            "",
+            "positioning": "",
+            "web_papers_used": [],
+            "retry_count": 0,
+            "error": "",
         }
 
-        result = await run_in_context(
-            None, lambda: _graph.invoke(initial_state)
-        )
+        result = await run_in_context(None, lambda: _graph.invoke(initial_state))
 
         return {
             "comparison_table": result.get("comparison_table", {}),
-            "ranking":          result.get("ranking",          ""),
+            "ranking": result.get("ranking", ""),
             "evolution_trends": result.get("evolution_trends", ""),
-            "positioning":      result.get("positioning",      ""),
-            "web_papers_used":  result.get("web_papers_used",  []),
+            "positioning": result.get("positioning", ""),
+            "web_papers_used": result.get("web_papers_used", []),
         }

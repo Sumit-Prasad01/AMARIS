@@ -26,24 +26,25 @@ from src.research_intelligence_system.utils.prompt_guard import sanitize_untrust
 
 logger = get_logger(__name__)
 
-_POOL       = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pdf")
-_CACHE_TTL  = 3600   # 1 hour
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="pdf")
+_CACHE_TTL = 3600  # 1 hour
+_MAX_PARSE_CACHE = 4
 
 _SEPARATORS = ["\n\n\n", "\n\n", "\n", ". ", "! ", "? "]
+_NON_ASCII_RE = re.compile(r"[^\x00-\x7F]+")
+_MULTI_WS_RE = re.compile(r"\s+")
 
 _SECTION_PATTERNS: Dict[str, re.Pattern] = {
-    "abstract":     re.compile(r"\babstract\b",                   re.I),
-    "introduction": re.compile(r"\bintroduction\b",               re.I),
-    "methodology":  re.compile(r"\b(method(ology)?|approach)\b",  re.I),
-    "results":      re.compile(r"\b(results?|findings?)\b",       re.I),
-    "discussion":   re.compile(r"\bdiscussion\b",                 re.I),
-    "conclusion":   re.compile(r"\bconclusion\b",                 re.I),
-    "references":   re.compile(r"\breferences\b",                 re.I),
+    "abstract": re.compile(r"\babstract\b", re.I),
+    "introduction": re.compile(r"\bintroduction\b", re.I),
+    "methodology": re.compile(r"\b(method(ology)?|approach)\b", re.I),
+    "results": re.compile(r"\b(results?|findings?)\b", re.I),
+    "discussion": re.compile(r"\bdiscussion\b", re.I),
+    "conclusion": re.compile(r"\bconclusion\b", re.I),
+    "references": re.compile(r"\breferences\b", re.I),
 }
 
-_REF_STRIP = re.compile(
-    r"\n?\s*(References|Bibliography|Works Cited)\s*\n.*", re.I | re.S
-)
+_REF_STRIP = re.compile(r"\n?\s*(References|Bibliography|Works Cited)\s*\n.*", re.I | re.S)
 
 # cache: hash → (docs, timestamp)
 _parse_cache: Dict[str, Tuple[List[Document], float]] = {}
@@ -61,9 +62,9 @@ def _clean(text: str) -> str:
     if not text:
         return ""
     text = _REF_STRIP.sub("", text)
-    text = re.sub(r"[^\x00-\x7F]+", " ", text)
+    text = _NON_ASCII_RE.sub(" ", text)
     text = sanitize_untrusted_text(text, source="pdf_chunk")
-    text = re.sub(r"\s+", " ", text)
+    text = _MULTI_WS_RE.sub(" ", text)
     return text.strip()
 
 
@@ -80,9 +81,8 @@ async def _load_pages(pdf_path: str) -> List[Document]:
     return await loop.run_in_executor(_POOL, lambda: PyPDFLoader(pdf_path).load())
 
 
-async def _clean_page(doc: Document) -> Optional[Document]:
-    loop = asyncio.get_running_loop()
-    text = await loop.run_in_executor(_POOL, _clean, doc.page_content)
+def _clean_page_sync(doc: Document) -> Optional[Document]:
+    text = _clean(doc.page_content)
     if len(text) < MIN_PAGE_CHARS:
         return None
     return Document(
@@ -91,16 +91,31 @@ async def _clean_page(doc: Document) -> Optional[Document]:
     )
 
 
+def _clean_pages_batch(raw_pages: List[Document]) -> List[Document]:
+    cleaned: List[Document] = []
+    for doc in raw_pages:
+        item = _clean_page_sync(doc)
+        if item is not None:
+            cleaned.append(item)
+    return cleaned
+
+
+async def _clean_page(doc: Document) -> Optional[Document]:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_POOL, _clean_page_sync, doc)
+
+
 async def load_pdf_file(pdf_path: str) -> List[Document]:
     if not os.path.exists(pdf_path):
         raise CustomException(f"File not found: {pdf_path}")
 
-    loop   = asyncio.get_running_loop()
+    loop = asyncio.get_running_loop()
     f_hash = await loop.run_in_executor(_POOL, _file_hash, pdf_path)
 
     # TTL-based cache check
+    now = time.time()
     entry = _parse_cache.get(f_hash)
-    if entry and time.time() - entry[1] < _CACHE_TTL:
+    if entry and now - entry[1] < _CACHE_TTL:
         logger.info(f"[PDF CACHE HIT] {os.path.basename(pdf_path)}")
         return entry[0]
 
@@ -113,14 +128,20 @@ async def load_pdf_file(pdf_path: str) -> List[Document]:
             f"PDF has {len(raw_pages)} pages, exceeding limit of {MAX_PDF_PAGES}."
         )
 
-    results = await asyncio.gather(*[_clean_page(p) for p in raw_pages])
-    cleaned = [d for d in results if d is not None]
+    cleaned = await loop.run_in_executor(_POOL, _clean_pages_batch, raw_pages)
 
     if not cleaned:
         raise CustomException("All pages empty after cleaning.")
 
     logger.info(f"[PDF LOAD] {len(cleaned)}/{len(raw_pages)} pages kept")
-    _parse_cache[f_hash] = (cleaned, time.time())
+    if len(_parse_cache) >= _MAX_PARSE_CACHE:
+        expired = [k for k, (_, ts) in _parse_cache.items() if now - ts >= _CACHE_TTL]
+        for k in expired:
+            del _parse_cache[k]
+        if len(_parse_cache) >= _MAX_PARSE_CACHE:
+            oldest = min(_parse_cache, key=lambda k: _parse_cache[k][1])
+            del _parse_cache[oldest]
+    _parse_cache[f_hash] = (cleaned, now)
     return cleaned
 
 
@@ -133,7 +154,7 @@ async def create_text_chunks(
     if not documents:
         raise CustomException("No documents provided for chunking.")
 
-    loop   = asyncio.get_running_loop()
+    loop = asyncio.get_running_loop()
     parser = ParsingAgent()
     parsed = await loop.run_in_executor(_POOL, parser.parse_documents, documents)
 
@@ -151,7 +172,7 @@ async def create_text_chunks(
             continue
         meta = {
             **c.metadata,
-            "section":    c.metadata.get("section") or _tag_section(text),
+            "section": c.metadata.get("section") or _tag_section(text),
             "char_count": len(text),
         }
         if "page" in c.metadata and c.metadata["page"] is not None:
@@ -174,7 +195,7 @@ async def parse_pdf(
     paper_id: Optional[str] = None,
     source_filename: Optional[str] = None,
 ) -> List[Document]:
-    pages  = await load_pdf_file(pdf_path)
+    pages = await load_pdf_file(pdf_path)
     chunks = await create_text_chunks(
         pages,
         chat_id=chat_id,
@@ -182,11 +203,3 @@ async def parse_pdf(
         source_filename=source_filename,
     )
     return chunks
-
-
-def clear_parse_cache(pdf_path: Optional[str] = None) -> None:
-    if pdf_path:
-        _parse_cache.pop(_file_hash(pdf_path), None)
-    else:
-        _parse_cache.clear()
-        

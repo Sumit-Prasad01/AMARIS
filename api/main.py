@@ -29,7 +29,7 @@ from src.research_intelligence_system.utils.observability import (
 )
 
 logger = get_logger(__name__)
-_LOOP  = "uvloop" if sys.platform != "win32" else "asyncio"
+_LOOP = "uvloop" if sys.platform != "win32" else "asyncio"
 
 
 _SESSION_PATH_RE = re.compile(r"(/auth/session/)[^/]+")
@@ -42,10 +42,13 @@ async def lifespan(app: FastAPI):
     await init_db()
     await get_redis()
     # API stays lightweight by default so the separate worker holds GPU models once.
-    if os.getenv("AMARIS_API_PREWARM_EMBEDDINGS") == "1" and os.getenv("AMARIS_DISABLE_PREWARM") != "1":
+    if (
+        os.getenv("AMARIS_API_PREWARM_EMBEDDINGS") == "1"
+        and os.getenv("AMARIS_DISABLE_PREWARM") != "1"
+    ):
         from src.research_intelligence_system.rag.vector_store import _store
 
-        asyncio.get_event_loop().run_in_executor(None, lambda: _store.embeddings)
+        asyncio.get_running_loop().run_in_executor(None, lambda: _store.embeddings)
     logger.info("Ready.")
     yield
     logger.info("Shutting down.")
@@ -65,7 +68,7 @@ def create_app() -> FastAPI:
     )
 
     # ── Middleware ────────────────────────────────────────────────────────────
-    app.add_middleware(GZipMiddleware, minimum_size=1000)   # compress responses > 1KB
+    app.add_middleware(GZipMiddleware, minimum_size=1000)  # compress responses > 1KB
 
     app.add_middleware(
         CORSMiddleware,

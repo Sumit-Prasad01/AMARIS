@@ -11,7 +11,7 @@ import hashlib
 import os
 import re
 import uuid as uuid_lib
-from typing import Dict, List, Optional
+from typing import Optional
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -154,47 +154,3 @@ async def ingest_pdf(
             await _cleanup_failed_paper(db, paper_id)
         logger.exception("[INGEST] failed")
         raise CustomException("PDF ingestion failed.", e)
-
-
-async def ingest_multiple(
-    chat_id: str,
-    pdf_paths: List[str],
-    db: Optional[AsyncSession] = None,
-    source_filenames: Optional[Dict[str, str]] = None,
-) -> List[str]:
-    """
-    Ingest multiple PDFs sequentially when sharing one AsyncSession (safe for SQLAlchemy)
-    or concurrently when db is None. Returns list of paper_ids.
-    """
-    source_filenames = source_filenames or {}
-    if db is not None:
-        paper_ids: List[str] = []
-        for p in pdf_paths:
-            try:
-                pid = await ingest_pdf(
-                    chat_id,
-                    p,
-                    db=db,
-                    source_filename=source_filenames.get(p),
-                )
-                paper_ids.append(pid)
-            except Exception as exc:
-                logger.error(f"[INGEST] failed for {p}: {exc}")
-                paper_ids.append("")
-        return paper_ids
-
-    results = await asyncio.gather(
-        *[
-            ingest_pdf(chat_id, p, db=None, source_filename=source_filenames.get(p))
-            for p in pdf_paths
-        ],
-        return_exceptions=True,
-    )
-    paper_ids = []
-    for i, r in enumerate(results):
-        if isinstance(r, Exception):
-            logger.error(f"[INGEST] failed for {pdf_paths[i]}: {r}")
-            paper_ids.append("")
-        else:
-            paper_ids.append(r)
-    return paper_ids

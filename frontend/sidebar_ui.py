@@ -1,22 +1,23 @@
 """sidebar_ui.py — Sidebar rendering"""
+
 from __future__ import annotations
-import requests
+from typing import Optional
+
 import streamlit as st
-from typing import Dict, Optional
 
 
 def render_sidebar(
-    backend:   str,
     llm_options: list,
     api_fn,
 ) -> Optional[str]:
     """
-    Render sidebar. Returns chat_id to delete if delete button pressed,
-    else None.
+    Render sidebar. Returns action string ("__new__", "__select__<cid>",
+    "__delete__<cid>") if a sidebar action button was pressed, else None.
     """
     with st.sidebar:
         # ── Brand ─────────────────────────────────────────────────────────
-        st.markdown("""
+        st.markdown(
+            """
         <div style='padding:16px 0 8px'>
             <div style='font-family:Space Mono,monospace;font-size:1.1rem;
                         font-weight:700;letter-spacing:-0.03em;
@@ -29,7 +30,9 @@ def render_sidebar(
                 Multi-Agent Intelligence
             </div>
         </div>
-        """, unsafe_allow_html=True)
+        """,
+            unsafe_allow_html=True,
+        )
 
         st.markdown(
             f"<div style='font-size:0.8rem;color:#8888aa;padding:0 0 12px'>"
@@ -39,8 +42,7 @@ def render_sidebar(
         )
 
         # ── Settings ───────────────────────────────────────────────────────
-        st.selectbox("Language Model", llm_options, key="llm_id",
-                     label_visibility="collapsed")
+        st.selectbox("Language Model", llm_options, key="llm_id", label_visibility="collapsed")
         st.toggle("🌐 Web Search", key="allow_search")
         st.divider()
 
@@ -53,18 +55,25 @@ def render_sidebar(
             if st.button("Sign Out", use_container_width=True):
                 sid = st.query_params.get("sid")
                 if sid:
-                    requests.delete(f"{backend}/auth/session/{sid}", timeout=5)
+                    api_fn("delete", f"/auth/session/{sid}", show_error=False)
                 api_fn(
                     "post",
                     "/auth/logout",
                     json={"refresh_token": st.session_state.get("refresh_token")},
                     show_error=False,
                 )
-                st.session_state.update({
-                    "token": None, "refresh_token": None, "user": None,
-                    "chats": {}, "current_chat_id": None,
-                    "analysis_cache": {},
-                })
+                st.session_state.update(
+                    {
+                        "token": None,
+                        "refresh_token": None,
+                        "user": None,
+                        "chats": {},
+                        "chats_loaded": False,
+                        "current_chat_id": None,
+                        "analysis_cache": {},
+                        "_export_zip_cache": None,
+                    }
+                )
                 st.query_params.clear()
                 st.rerun()
 
@@ -80,23 +89,14 @@ def render_sidebar(
 
         to_delete = None
         for cid, chat in list(st.session_state.chats.items()):
-            is_active  = cid == st.session_state.current_chat_id
+            is_active = cid == st.session_state.current_chat_id
             is_analyzed = chat.get("analyzed", False)
-            is_ready    = chat.get("ready", False)
+            is_ready = chat.get("ready", False)
 
-            status_dot = (
-                "🟢" if is_active else
-                "✅" if is_analyzed else
-                "📄" if is_ready else
-                "○"
-            )
+            status_dot = "🟢" if is_active else "✅" if is_analyzed else "📄" if is_ready else "○"
             title = chat["title"][:30] + ("…" if len(chat["title"]) > 30 else "")
 
             cols = st.columns([0.82, 0.18])
-            btn_style = (
-                "background:rgba(99,102,241,0.12);border-color:rgba(99,102,241,0.3);"
-                if is_active else ""
-            )
             if cols[0].button(
                 f"{status_dot} {title}",
                 key=f"sel_{cid}",

@@ -1,76 +1,102 @@
 """analysis_ui.py — Analysis results rendering"""
+
 from __future__ import annotations
 
-import re
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 
+from frontend.export_ui import clean_paper_name, render_export_button
 
-def _clean_name(filename: str) -> str:
-    name = re.sub(r'^[a-f0-9]{32}_', '', filename or "Paper")
-    return re.sub(r'\.pdf$', '', name, flags=re.IGNORECASE).replace("_", " ").strip()
+_RELATION_COLORS = {
+    "TRAINED_ON": "#6366f1",
+    "EVALUATED_ON": "#10b981",
+    "ACHIEVES": "#f59e0b",
+    "USES": "#8b5cf6",
+    "IMPROVES_OVER": "#ef4444",
+    "PROPOSED_BY": "#f97316",
+    "APPLIED_TO": "#06b6d4",
+    "COMPARED_WITH": "#ec4899",
+    "BASED_ON": "#84cc16",
+    "REPLACES": "#f43f5e",
+}
 
 
-def _render_knowledge_graph(chat_id: str, papers: List[Dict]) -> None:
+@st.cache_data(max_entries=32, show_spinner=False)
+def _build_knowledge_graph_html(
+    triples: Tuple[Tuple[str, str, str], ...],
+) -> Tuple[str, int, int]:
+    from pyvis.network import Network
+
+    net = Network(
+        height="480px",
+        width="100%",
+        bgcolor="#0a0a0f",
+        font_color="#f0f0f8",
+        directed=True,
+    )
+    net.barnes_hut(gravity=-8000, central_gravity=0.3, spring_length=130)
+
+    added = set()
+    edge_count = 0
+    for s, r, o in triples:
+        if s not in added:
+            net.add_node(
+                s,
+                label=s,
+                color="#6366f1",
+                size=22,
+                title=s,
+                font={"color": "#f0f0f8"},
+            )
+            added.add(s)
+        if o not in added:
+            net.add_node(
+                o,
+                label=o,
+                color="#10b981",
+                size=16,
+                title=o,
+                font={"color": "#f0f0f8"},
+            )
+            added.add(o)
+        net.add_edge(
+            s,
+            o,
+            label=r,
+            color=_RELATION_COLORS.get(r, "#555566"),
+            title=r,
+            arrows="to",
+        )
+        edge_count += 1
+
+    return net.generate_html(), len(added), edge_count
+
+
+def _render_knowledge_graph(papers: List[Dict]) -> None:
     try:
-        from pyvis.network import Network
-
-        all_triples = []
+        triples: List[Tuple[str, str, str]] = []
         for paper in papers:
-            all_triples.extend(paper.get("triples", []))
+            for t in paper.get("triples", []):
+                s = str(t.get("subject", "")).strip()
+                r = str(t.get("relation", "")).strip().upper()
+                o = str(t.get("object", "")).strip()
+                if s and o:
+                    triples.append((s, r, o))
+                    if len(triples) >= 60:
+                        break
+            if len(triples) >= 60:
+                break
 
-        if not all_triples:
+        if not triples:
             st.info("No knowledge graph — triples not extracted yet.")
             return
 
-        net = Network(
-            height="480px", width="100%",
-            bgcolor="#0a0a0f", font_color="#f0f0f8",
-            directed=True,
-        )
-        net.barnes_hut(gravity=-8000, central_gravity=0.3, spring_length=130)
-
-        COLORS = {
-            "TRAINED_ON":    "#6366f1",
-            "EVALUATED_ON":  "#10b981",
-            "ACHIEVES":      "#f59e0b",
-            "USES":          "#8b5cf6",
-            "IMPROVES_OVER": "#ef4444",
-            "PROPOSED_BY":   "#f97316",
-            "APPLIED_TO":    "#06b6d4",
-            "COMPARED_WITH": "#ec4899",
-            "BASED_ON":      "#84cc16",
-            "REPLACES":      "#f43f5e",
-        }
-
-        added = set()
-        for t in all_triples[:60]:
-            s = str(t.get("subject", "")).strip()
-            r = str(t.get("relation","")).strip().upper()
-            o = str(t.get("object",  "")).strip()
-            if not s or not o:
-                continue
-            if s not in added:
-                net.add_node(s, label=s, color="#6366f1", size=22, title=s,
-                             font={"color": "#f0f0f8"})
-                added.add(s)
-            if o not in added:
-                net.add_node(o, label=o, color="#10b981", size=16, title=o,
-                             font={"color": "#f0f0f8"})
-                added.add(o)
-            net.add_edge(s, o, label=r,
-                         color=COLORS.get(r, "#555566"),
-                         title=r, arrows="to")
-
-        html = net.generate_html()
+        html, node_count, edge_count = _build_knowledge_graph_html(tuple(triples))
         components.html(html, height=500, scrolling=False)
-        st.caption(
-            f"⬡ {len(added)} nodes · "
-            f"{min(len(all_triples), 60)} edges · "
-            "color-coded by relation type"
-        )
+        st.caption(f"⬡ {node_count} nodes · {edge_count} edges · color-coded by relation type")
 
     except ImportError:
         st.warning("`uv pip install pyvis` to enable graph visualization.")
@@ -87,9 +113,7 @@ def _normalize_ranking(ranking) -> str:
     Legacy format: ["Paper A", "Paper B", ...]
     """
     if isinstance(ranking, list):
-        return ", ".join(
-            f"{i+1}. {r}" for i, r in enumerate(ranking) if str(r).strip()
-        )
+        return ", ".join(f"{i + 1}. {r}" for i, r in enumerate(ranking) if str(r).strip())
     if isinstance(ranking, str):
         return ranking.strip()
     return ""
@@ -102,18 +126,18 @@ def render_analysis(analysis: Dict) -> None:
 
     # ── Per-paper sections ────────────────────────────────────────────────────
     for paper in papers:
-        fname       = paper.get("filename", "Paper")
-        entities    = paper.get("entities", {})
-        summary     = paper.get("refined_summary", "")
-        summaries   = paper.get("summaries", {})
-        gaps        = paper.get("research_gaps", [])
-        dirs        = paper.get("future_directions", [])
-        quality     = paper.get("quality_score", 0)
-        hall_score  = paper.get("hallucination_score", 0.0)
+        fname = paper.get("filename", "Paper")
+        entities = paper.get("entities", {})
+        summary = paper.get("refined_summary", "")
+        summaries = paper.get("summaries", {})
+        gaps = paper.get("research_gaps", [])
+        dirs = paper.get("future_directions", [])
+        quality = paper.get("quality_score", 0)
+        hall_score = paper.get("hallucination_score", 0.0)
         faith_score = paper.get("faithfulness_score", 1.0)
-        hall_sents  = paper.get("hallucinated_sentences", [])
-        similar     = paper.get("similar_papers", [])
-        clean_name  = _clean_name(fname)
+        hall_sents = paper.get("hallucinated_sentences", [])
+        similar = paper.get("similar_papers", [])
+        clean_name = clean_paper_name(fname, default="Paper")
 
         # paper header
         st.markdown(
@@ -126,12 +150,12 @@ def render_analysis(analysis: Dict) -> None:
 
         # metrics row
         c1, c2, c3 = st.columns(3)
-        c1.metric("Quality Score",  f"{quality:.1f} / 10")
-        c2.metric("Faithfulness",   f"{faith_score:.0%}")
+        c1.metric("Quality Score", f"{quality:.1f} / 10")
+        c2.metric("Faithfulness", f"{faith_score:.0%}")
         c3.metric(
             "Hallucination",
             f"{hall_score:.0%}",
-            delta     = f"{'⚠ High' if hall_score > 0.3 else None}",
+            delta="⚠ High" if hall_score > 0.3 else None,
             delta_color="inverse" if hall_score > 0.3 else "off",
         )
 
@@ -168,7 +192,7 @@ def render_analysis(analysis: Dict) -> None:
             cols = st.columns(3)
             for col, (label, key) in zip(
                 cols,
-                [("🤖 Models","models"), ("📊 Datasets","datasets"), ("📏 Metrics","metrics")]
+                [("🤖 Models", "models"), ("📊 Datasets", "datasets"), ("📏 Metrics", "metrics")],
             ):
                 with col:
                     st.markdown(
@@ -183,7 +207,7 @@ def render_analysis(analysis: Dict) -> None:
                             unsafe_allow_html=True,
                         )
 
-            for label, key in [("🔧 Methods","methods"), ("📋 Tasks","tasks")]:
+            for label, key in [("🔧 Methods", "methods"), ("📋 Tasks", "tasks")]:
                 items = entities.get(key, [])
                 if items:
                     st.markdown(
@@ -210,11 +234,7 @@ def render_analysis(analysis: Dict) -> None:
                 for i, gap in enumerate(gaps, 1):
                     if isinstance(gap, dict):
                         gs = gap.get("novelty_score", 0)
-                        color = (
-                            "#ef4444" if gs >= 8 else
-                            "#f59e0b" if gs >= 6 else
-                            "#6366f1"
-                        )
+                        color = "#ef4444" if gs >= 8 else "#f59e0b" if gs >= 6 else "#6366f1"
                         st.markdown(
                             f'<div class="gap-item">'
                             f'<div style="display:flex;justify-content:space-between;'
@@ -222,12 +242,12 @@ def render_analysis(analysis: Dict) -> None:
                             f'<span style="font-weight:600;font-size:0.88rem">#{i} {gap["gap"]}</span>'
                             f'<span style="font-family:Space Mono,monospace;font-size:0.8rem;'
                             f'color:{color}">{gs:.1f}</span>'
-                            f'</div>'
+                            f"</div>"
                             f'<div style="font-size:0.78rem;color:#8888aa;margin-top:4px">'
-                            f'📎 {gap.get("supporting_evidence","")}</div>'
+                            f"📎 {gap.get('supporting_evidence', '')}</div>"
                             f'<div style="font-size:0.78rem;color:#6366f1;margin-top:2px">'
-                            f'🧪 {gap.get("suggested_experiment","")}</div>'
-                            f'</div>',
+                            f"🧪 {gap.get('suggested_experiment', '')}</div>"
+                            f"</div>",
                             unsafe_allow_html=True,
                         )
                     else:
@@ -255,12 +275,12 @@ def render_analysis(analysis: Dict) -> None:
                     st.markdown(
                         f"<div style='padding:12px 0;border-bottom:1px solid #1e1e2a'>"
                         f"<div style='font-weight:600;font-size:0.9rem;margin-bottom:4px'>"
-                        f"{p.get('title','Unknown')}"
+                        f"{p.get('title', 'Unknown')}"
                         f"<span style='color:#55556a;font-weight:400;margin-left:8px'>"
-                        f"({p.get('year','')})</span></div>"
+                        f"({p.get('year', '')})</span></div>"
                         f"<div style='font-size:0.82rem;color:#8888aa;margin-bottom:6px'>"
-                        f"{p.get('abstract','')[:200]}…</div>"
-                        f"<a href='{p.get('url','#')}' target='_blank' "
+                        f"{p.get('abstract', '')[:200]}…</div>"
+                        f"<a href='{p.get('url', '#')}' target='_blank' "
                         f"style='font-size:0.8rem;color:#6366f1;text-decoration:none'>"
                         f"View on arXiv →</a>"
                         f"</div>",
@@ -269,10 +289,7 @@ def render_analysis(analysis: Dict) -> None:
 
     # ── Cross-paper: Knowledge Graph ──────────────────────────────────────────
     with st.expander("🕸️ Knowledge Graph"):
-        _render_knowledge_graph(
-            chat_id=st.session_state.current_chat_id,
-            papers=papers,
-        )
+        _render_knowledge_graph(papers=papers)
 
     # Cross-paper gaps (only shown for multi-paper chats)
     cross = analysis.get("cross_paper_gaps", {})
@@ -280,17 +297,19 @@ def render_analysis(analysis: Dict) -> None:
         with st.expander("🔀 Cross-Paper Research Gaps"):
             if cross.get("field_insight"):
                 st.markdown(
-                    f"<div style='...'>💡 {cross['field_insight']}</div>",
+                    "<div style='margin-bottom:12px;padding:12px 16px;"
+                    "background:rgba(99,102,241,0.06);border-radius:8px;"
+                    f"font-size:0.88rem'>💡 {cross['field_insight']}</div>",
                     unsafe_allow_html=True,
                 )
             for i, gap in enumerate(cross["gaps"], 1):
                 st.markdown(
                     f'<div class="gap-item">'
-                    f'<b>#{i} [{gap["novelty_score"]:.1f}/10]</b> {gap["gap"]}<br>'
-                    f'<small>📄 {gap.get("paper_1","")} × {gap.get("paper_2","")}</small><br>'
-                    f'<small>📎 {gap.get("supporting_evidence","")}</small><br>'
-                    f'<small>🧪 {gap.get("suggested_experiment","")}</small>'
-                    f'</div>',
+                    f"<b>#{i} [{gap['novelty_score']:.1f}/10]</b> {gap['gap']}<br>"
+                    f"<small>📄 {gap.get('paper_1', '')} × {gap.get('paper_2', '')}</small><br>"
+                    f"<small>📎 {gap.get('supporting_evidence', '')}</small><br>"
+                    f"<small>🧪 {gap.get('suggested_experiment', '')}</small>"
+                    f"</div>",
                     unsafe_allow_html=True,
                 )
 
@@ -318,12 +337,11 @@ def render_analysis(analysis: Dict) -> None:
             # ── Comparison table ──────────────────────────────────────────────
             table = comp.get("comparison_table", {})
             if table and table.get("headers") and table.get("rows"):
-                import pandas as pd
                 df = pd.DataFrame(table["rows"], columns=table["headers"])
                 st.dataframe(
                     df,
                     use_container_width=True,
-                    hide_index=True,            # ← Bug 2 fix: remove row index column
+                    hide_index=True,  # ← Bug 2 fix: remove row index column
                 )
 
             ranking_str = _normalize_ranking(comp.get("ranking", ""))
@@ -346,12 +364,14 @@ def render_analysis(analysis: Dict) -> None:
         with st.expander("📚 Literature Review"):
             themes = lit.get("themes", [])
             if themes:
-                theme_html = " <span style='color:#55556a'>·</span> ".join([
-                    f"<span style='color:#a5b4fc'>"
-                    f"{t if isinstance(t, str) else t.get('gap', str(t))}"
-                    f"</span>"
-                    for t in themes
-                ])
+                theme_html = " <span style='color:#55556a'>·</span> ".join(
+                    [
+                        f"<span style='color:#a5b4fc'>"
+                        f"{t if isinstance(t, str) else t.get('gap', str(t))}"
+                        f"</span>"
+                        for t in themes
+                    ]
+                )
                 st.markdown(
                     f"<div style='margin-bottom:14px;font-size:0.82rem'>"
                     f"<span style='color:#55556a;text-transform:uppercase;"
@@ -377,5 +397,4 @@ def render_analysis(analysis: Dict) -> None:
                 )
 
     # ── Export ────────────────────────────────────────────────────────────────
-    from frontend.export_ui import render_export_button
     render_export_button(analysis)

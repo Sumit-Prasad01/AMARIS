@@ -43,11 +43,12 @@ Called in orchestrator_agent.py after Stage 9b (gap evidence scoring):
     )
 ─────────────────────────────────────────────────────────────────────────────
 """
+
 from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,6 +61,7 @@ _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="evolution_tracker"
 
 
 # ── Graph counting (sync, runs in threadpool) ─────────────────────────────────
+
 
 def _count_graph_sync(chat_id: str) -> Tuple[int, int]:
     """
@@ -103,6 +105,7 @@ def _count_graph_sync(chat_id: str) -> Tuple[int, int]:
 
 # ── Gap key extraction ────────────────────────────────────────────────────────
 
+
 def _gap_key(gap: Any) -> str:
     """
     Extract a stable identity key from a gap object.
@@ -123,6 +126,7 @@ def _gap_keys(gaps: List[Any]) -> set:
 
 # ── Main tracker ──────────────────────────────────────────────────────────────
 
+
 class GraphEvolutionTracker:
     """
     Records knowledge graph evolution snapshots after each paper ingestion.
@@ -138,11 +142,11 @@ class GraphEvolutionTracker:
 
     async def snapshot(
         self,
-        db:         AsyncSession,
-        chat_id:    str,
-        paper_id:   str,
+        db: AsyncSession,
+        chat_id: str,
+        paper_id: str,
         paper_year: int,
-        gaps:       List[Any],
+        gaps: List[Any],
     ) -> Dict[str, Any]:
         """
         Take a snapshot of the current graph state after a paper is processed.
@@ -165,9 +169,7 @@ class GraphEvolutionTracker:
 
         # ── 1. Count graph state in Neo4j ─────────────────────────────────────
         loop = asyncio.get_running_loop()
-        node_count, edge_count = await loop.run_in_executor(
-            _POOL, _count_graph_sync, chat_id
-        )
+        node_count, edge_count = await loop.run_in_executor(_POOL, _count_graph_sync, chat_id)
 
         # ── 2. Load previous snapshots from DB ───────────────────────────────
         prev_snapshots = await get_snapshots(db, chat_id)
@@ -184,10 +186,10 @@ class GraphEvolutionTracker:
 
         # ── 4. Compute gap dynamics ───────────────────────────────────────────
         current_gap_keys = _gap_keys(gaps)
-        gap_count        = len(current_gap_keys)
+        gap_count = len(current_gap_keys)
 
         if prev_snapshots:
-            prev_data     = prev_snapshots[-1].snapshot_data or {}
+            prev_data = prev_snapshots[-1].snapshot_data or {}
             prev_gap_keys = set(prev_data.get("gap_keys", []))
             prev_gap_count = prev_snapshots[-1].gap_count
 
@@ -196,22 +198,22 @@ class GraphEvolutionTracker:
 
             # Definition 5: Research Velocity = closed / prev_open
             closure_rate = (gaps_closed / prev_gap_count) if prev_gap_count > 0 else 0.0
-            prev_closure  = prev_snapshots[-1].closure_rate
-            velocity      = closure_rate - prev_closure
+            prev_closure = prev_snapshots[-1].closure_rate
+            velocity = closure_rate - prev_closure
         else:
             # First snapshot — no previous to compare against
-            gaps_closed  = 0
-            gaps_opened  = gap_count
+            gaps_closed = 0
+            gaps_opened = gap_count
             closure_rate = 0.0
-            velocity     = 0.0
+            velocity = 0.0
 
         # ── 5. Build snapshot_data (rich detail for analysis) ─────────────────
         snapshot_data = {
-            "gap_keys":      list(current_gap_keys),   # for next snapshot's delta
-            "gaps_detail":   [
+            "gap_keys": list(current_gap_keys),  # for next snapshot's delta
+            "gaps_detail": [
                 {
-                    "key":     _gap_key(g),
-                    "text":    g.get("gap", str(g)) if isinstance(g, dict) else str(g),
+                    "key": _gap_key(g),
+                    "text": g.get("gap", str(g)) if isinstance(g, dict) else str(g),
                     "novelty": g.get("novelty_score", 0.0) if isinstance(g, dict) else 0.0,
                 }
                 for g in gaps[:20]
@@ -219,22 +221,22 @@ class GraphEvolutionTracker:
         }
 
         # ── 6. Save to DB ─────────────────────────────────────────────────────
-        record = await save_snapshot(
-            db            = db,
-            chat_id       = chat_id,
-            paper_id      = paper_id,
-            paper_year    = paper_year,
-            snapshot_order = snapshot_order,
-            node_count    = node_count,
-            edge_count    = edge_count,
-            gap_count     = gap_count,
-            gaps_closed   = gaps_closed,
-            gaps_opened   = gaps_opened,
-            closure_rate  = round(closure_rate, 4),
-            velocity      = round(velocity, 4),
-            node_delta    = node_delta,
-            edge_delta    = edge_delta,
-            snapshot_data = snapshot_data,
+        await save_snapshot(
+            db=db,
+            chat_id=chat_id,
+            paper_id=paper_id,
+            paper_year=paper_year,
+            snapshot_order=snapshot_order,
+            node_count=node_count,
+            edge_count=edge_count,
+            gap_count=gap_count,
+            gaps_closed=gaps_closed,
+            gaps_opened=gaps_opened,
+            closure_rate=round(closure_rate, 4),
+            velocity=round(velocity, 4),
+            node_delta=node_delta,
+            edge_delta=edge_delta,
+            snapshot_data=snapshot_data,
         )
 
         logger.info(
@@ -245,15 +247,15 @@ class GraphEvolutionTracker:
 
         return {
             "snapshot_order": snapshot_order,
-            "node_count":     node_count,
-            "edge_count":     edge_count,
-            "gap_count":      gap_count,
-            "gaps_closed":    gaps_closed,
-            "gaps_opened":    gaps_opened,
-            "closure_rate":   closure_rate,
-            "velocity":       velocity,
-            "node_delta":     node_delta,
-            "edge_delta":     edge_delta,
+            "node_count": node_count,
+            "edge_count": edge_count,
+            "gap_count": gap_count,
+            "gaps_closed": gaps_closed,
+            "gaps_opened": gaps_opened,
+            "closure_rate": closure_rate,
+            "velocity": velocity,
+            "node_delta": node_delta,
+            "edge_delta": edge_delta,
         }
 
     # ── Analysis functions (used by API endpoint + Figure 7) ──────────────────
@@ -268,25 +270,25 @@ class GraphEvolutionTracker:
         """
         return [
             {
-                "order":        s.snapshot_order,
-                "year":         s.paper_year or 0,
-                "nodes":        s.node_count,
-                "edges":        s.edge_count,
-                "gaps":         s.gap_count,
-                "node_delta":   s.node_delta,
-                "edge_delta":   s.edge_delta,
-                "gaps_closed":  s.gaps_closed,
-                "gaps_opened":  s.gaps_opened,
+                "order": s.snapshot_order,
+                "year": s.paper_year or 0,
+                "nodes": s.node_count,
+                "edges": s.edge_count,
+                "gaps": s.gap_count,
+                "node_delta": s.node_delta,
+                "edge_delta": s.edge_delta,
+                "gaps_closed": s.gaps_closed,
+                "gaps_opened": s.gaps_opened,
                 "closure_rate": s.closure_rate,
-                "velocity":     s.velocity,
+                "velocity": s.velocity,
             }
             for s in snapshots
         ]
 
     @staticmethod
     def get_persistent_gaps(
-        snapshots:        List[Any],
-        min_appearances:  int = 2,
+        snapshots: List[Any],
+        min_appearances: int = 2,
     ) -> List[Dict]:
         """
         Identify gaps that appear across multiple consecutive snapshots.
@@ -301,12 +303,12 @@ class GraphEvolutionTracker:
         """
         # Count how many snapshots each gap key appears in
         gap_appearance_count: Dict[str, int] = {}
-        gap_text_map:         Dict[str, str] = {}
+        gap_text_map: Dict[str, str] = {}
 
         for snap in snapshots:
             data = snap.snapshot_data or {}
             for gd in data.get("gaps_detail", []):
-                key  = gd.get("key", "")
+                key = gd.get("key", "")
                 text = gd.get("text", key)
                 if key:
                     gap_appearance_count[key] = gap_appearance_count.get(key, 0) + 1
@@ -315,9 +317,9 @@ class GraphEvolutionTracker:
         # Filter to persistent gaps
         persistent = [
             {
-                "gap":          gap_text_map.get(key, key),
-                "appearances":  count,
-                "persistence":  f"Seen in {count}/{len(snapshots)} papers",
+                "gap": gap_text_map.get(key, key),
+                "appearances": count,
+                "persistence": f"Seen in {count}/{len(snapshots)} papers",
             }
             for key, count in gap_appearance_count.items()
             if count >= min_appearances
@@ -342,19 +344,18 @@ class GraphEvolutionTracker:
         """
         if not snapshots:
             return {
-                "avg_velocity":   0.0,
-                "peak_velocity":  0.0,
-                "peak_at_order":  0,
-                "trend":          "insufficient_data",
-                "total_closed":   0,
-                "total_opened":   0,
+                "avg_velocity": 0.0,
+                "peak_velocity": 0.0,
+                "peak_at_order": 0,
+                "trend": "insufficient_data",
+                "total_closed": 0,
+                "total_opened": 0,
                 "net_gap_change": 0,
             }
 
-        velocities    = [s.velocity for s in snapshots]
         closure_rates = [s.closure_rate for s in snapshots]
 
-        avg_velocity  = sum(closure_rates) / len(closure_rates)
+        avg_velocity = sum(closure_rates) / len(closure_rates)
         peak_velocity = max(closure_rates)
         peak_at_order = next(
             (s.snapshot_order for s in snapshots if s.closure_rate == peak_velocity),
@@ -366,7 +367,7 @@ class GraphEvolutionTracker:
 
         # Trend: compare first half vs second half average velocity
         if len(snapshots) >= 4:
-            mid   = len(snapshots) // 2
+            mid = len(snapshots) // 2
             first = sum(s.closure_rate for s in snapshots[:mid]) / mid
             second = sum(s.closure_rate for s in snapshots[mid:]) / (len(snapshots) - mid)
             if second > first * 1.1:
@@ -379,11 +380,11 @@ class GraphEvolutionTracker:
             trend = "insufficient_data"
 
         return {
-            "avg_velocity":   round(avg_velocity,  4),
-            "peak_velocity":  round(peak_velocity, 4),
-            "peak_at_order":  peak_at_order,
-            "trend":          trend,
-            "total_closed":   total_closed,
-            "total_opened":   total_opened,
+            "avg_velocity": round(avg_velocity, 4),
+            "peak_velocity": round(peak_velocity, 4),
+            "peak_at_order": peak_at_order,
+            "trend": trend,
+            "total_closed": total_closed,
+            "total_opened": total_opened,
             "net_gap_change": total_opened - total_closed,
         }

@@ -9,11 +9,12 @@ GET  /chats/{chat_id}/analysis
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
 import uuid
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -66,17 +67,40 @@ def _sanitize_filename(raw_name: str) -> str:
     return cleaned[:180] or "document.pdf"
 
 
-async def _user_storage_bytes(db: AsyncSession, user_id: str) -> int:
+def _scan_dirs_bytes(base_dir: str, chat_ids: List[str]) -> int:
     total = 0
-    chats = await get_user_chats(db, user_id)
-    for c in chats:
-        chat_dir = os.path.join(BASE_DIR, str(c.id))
+    for cid in chat_ids:
+        chat_dir = os.path.join(base_dir, cid)
         if not os.path.isdir(chat_dir):
             continue
-        for entry in os.scandir(chat_dir):
-            if entry.is_file():
-                total += entry.stat().st_size
+        with os.scandir(chat_dir) as entries:
+            for entry in entries:
+                if entry.is_file():
+                    total += entry.stat().st_size
     return total
+
+
+async def _user_storage_bytes(db: AsyncSession, user_id: str) -> int:
+    chats = await get_user_chats(db, user_id)
+    chat_ids = [str(c.id) for c in chats]
+    if not chat_ids:
+        return 0
+    return await asyncio.to_thread(_scan_dirs_bytes, BASE_DIR, chat_ids)
+
+
+def _remove_file_quietly(file_path: str) -> None:
+    try:
+        os.remove(file_path)
+    except OSError:
+        pass
+
+
+async def _get_owned_chat(db: AsyncSession, chat_id: str, user: dict):
+    chat_id_var.set(chat_id)
+    chat = await get_chat(db, chat_id, user["sub"])
+    if not chat:
+        raise HTTPException(404, "Chat not found.")
+    return chat
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -88,13 +112,10 @@ async def upload_pdf(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    chat_id_var.set(chat_id)
     await enforce_rate_limit(
         request, "chat_upload", limit=10, window_seconds=60, subject=str(user.get("sub") or "")
     )
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    await _get_owned_chat(db, chat_id, user)
 
     orig_name = _sanitize_filename(file.filename or "document.pdf")
     if not orig_name.lower().endswith(".pdf"):
@@ -104,15 +125,11 @@ async def upload_pdf(
     if db is not None:
         existing_analyses = await get_paper_analyses(db, chat_id)
         if len(existing_analyses) >= MAX_FILES_PER_CHAT:
-            raise HTTPException(
-                400, f"Maximum PDFs per chat ({MAX_FILES_PER_CHAT}) reached."
-            )
+            raise HTTPException(400, f"Maximum PDFs per chat ({MAX_FILES_PER_CHAT}) reached.")
         used_bytes = await _user_storage_bytes(db, str(user["sub"]))
         quota_bytes = MAX_USER_STORAGE_MB * 1024 * 1024
         if used_bytes >= quota_bytes:
-            raise HTTPException(
-                413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded."
-            )
+            raise HTTPException(413, f"User storage quota ({MAX_USER_STORAGE_MB} MB) exceeded.")
         remaining_user_quota = quota_bytes - used_bytes
 
     max_bytes = MAX_MB * 1024 * 1024
@@ -150,10 +167,7 @@ async def upload_pdf(
         file_hash = hasher.hexdigest()
         existing_paper = await get_paper_by_hash(db, chat_id, file_hash)
         if existing_paper:
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
+            _remove_file_quietly(file_path)
             return JSONResponse(
                 status_code=409,
                 content={
@@ -163,19 +177,8 @@ async def upload_pdf(
                     "filename": existing_paper.filename,
                 },
             )
-    except HTTPException:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
-        raise
     except Exception:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
+        _remove_file_quietly(file_path)
         raise
 
     logger.info(f"[INGEST] queuing durable job chat_id={chat_id} path={file_path}")
@@ -195,10 +198,7 @@ async def ingest_status(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    await _get_owned_chat(db, chat_id, user)
 
     jobs = await get_jobs_for_chat(db, chat_id, job_type="ingest") if db is not None else []
     analyses = await get_paper_analyses(db, chat_id) if db is not None else []
@@ -234,10 +234,7 @@ async def trigger_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Queue durable multi-agent analysis pipeline on uploaded papers."""
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    chat = await _get_owned_chat(db, chat_id, user)
 
     active_ingest = await get_active_job(db, chat_id, "ingest")
     if active_ingest is not None:
@@ -285,10 +282,7 @@ async def cancel_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Request cooperative cancellation of an active analyze job."""
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    await _get_owned_chat(db, chat_id, user)
 
     job = await request_job_cancel(db, chat_id)
     if not job:
@@ -307,10 +301,7 @@ async def analysis_status(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    await _get_owned_chat(db, chat_id, user)
 
     latest_job = await get_latest_job(db, chat_id, "analyze") if db is not None else None
     run_data = await get_latest_analysis_run_with_stages(db, chat_id) if db is not None else None
@@ -365,10 +356,7 @@ async def get_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     """Return all agent outputs for this chat."""
-    chat_id_var.set(chat_id)
-    chat = await get_chat(db, chat_id, user["sub"])
-    if not chat:
-        raise HTTPException(404, "Chat not found.")
+    await _get_owned_chat(db, chat_id, user)
 
     analyses = await get_paper_analyses(db, chat_id)
     if not analyses:

@@ -2,10 +2,12 @@
 app.py — Main Streamlit entrypoint
 Modular single-page UI: auth → sidebar → upload → analysis → chat
 """
+
 from __future__ import annotations
 
+import re
 import time
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import requests
 import sseclient
@@ -14,31 +16,36 @@ import streamlit as st
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import LLM_OPTIONS, MAX_POLLS, POLL_INTERVAL
 
-from frontend.styles      import GLOBAL_CSS, THINKING_HTML
-from frontend.auth_ui     import render_login_page
-from frontend.sidebar_ui  import render_sidebar
+from frontend.styles import GLOBAL_CSS, THINKING_HTML
+from frontend.auth_ui import render_login_page
+from frontend.sidebar_ui import render_sidebar
 from frontend.analysis_ui import render_analysis
 
 BACKEND = settings.BACKEND_ORIGIN_URL
 
 st.set_page_config(
-    page_title = "Research AI",
-    page_icon  = "⬡",
-    layout     = "wide",
+    page_title="Research AI",
+    page_icon="⬡",
+    layout="wide",
     initial_sidebar_state="expanded",
 )
 st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
 
 
+@st.cache_resource
+def _http_session() -> requests.Session:
+    return requests.Session()
+
+
 # ── Session init ──────────────────────────────────────────────────────────────
 def _restore_session(sid: str) -> bool:
     try:
-        r = requests.get(f"{BACKEND}/auth/session/{sid}", timeout=5)
+        r = _http_session().get(f"{BACKEND}/auth/session/{sid}", timeout=5)
         if r.status_code == 200:
             data = r.json()
             st.session_state.token = data["token"]
             st.session_state.refresh_token = data.get("refresh_token")
-            st.session_state.user  = data["user"]
+            st.session_state.user = data["user"]
             st.query_params.pop("sid", None)
             return True
     except Exception:
@@ -49,14 +56,15 @@ def _restore_session(sid: str) -> bool:
 
 def _init() -> None:
     defaults = {
-        "token":           None,
-        "refresh_token":   None,
-        "user":            None,
+        "token": None,
+        "refresh_token": None,
+        "user": None,
         "current_chat_id": None,
-        "chats":           {},
-        "llm_id":          LLM_OPTIONS[0],
-        "allow_search":    False,
-        "analysis_cache":  {},
+        "chats": {},
+        "chats_loaded": False,
+        "llm_id": LLM_OPTIONS[0],
+        "allow_search": False,
+        "analysis_cache": {},
     }
     for k, v in defaults.items():
         st.session_state.setdefault(k, v)
@@ -80,7 +88,7 @@ def _refresh_access_token() -> bool:
     if not refresh_tok:
         return False
     try:
-        r = requests.post(
+        r = _http_session().post(
             f"{BACKEND}/auth/refresh",
             json={"refresh_token": refresh_tok},
             timeout=10,
@@ -98,14 +106,11 @@ def _refresh_access_token() -> bool:
 
 
 def _api(method: str, path: str, show_error: bool = True, **kw):
+    session = _http_session()
     try:
-        r = getattr(requests, method)(
-            f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw
-        )
+        r = getattr(session, method)(f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw)
         if r.status_code == 401 and _refresh_access_token():
-            r = getattr(requests, method)(
-                f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw
-            )
+            r = getattr(session, method)(f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw)
         return r
     except Exception as e:
         if show_error:
@@ -114,6 +119,24 @@ def _api(method: str, path: str, show_error: bool = True, **kw):
 
 
 # ── Chat management ───────────────────────────────────────────────────────────
+def _sync_chat_status(cid: str, chat: Dict) -> None:
+    if chat.get("ready") and chat.get("analyzed"):
+        return
+    r2 = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
+    if r2 and r2.status_code == 200:
+        status = r2.json().get("status", "")
+        if status == "complete":
+            chat["ready"] = chat["analyzed"] = True
+            return
+        if status in ("running", "pending", "ready"):
+            chat["ready"] = True
+            return
+    if not chat.get("ready"):
+        r3 = _api("get", f"/chats/{cid}/status", show_error=False)
+        if r3 and r3.status_code == 200 and r3.json().get("status") == "ready":
+            chat["ready"] = True
+
+
 def _load_chats() -> None:
     r = _api("get", "/chats", show_error=False)
     if not r or r.status_code != 200:
@@ -122,44 +145,38 @@ def _load_chats() -> None:
         cid = c["id"]
         if cid not in st.session_state.chats:
             st.session_state.chats[cid] = {
-                "title":    c["title"],
+                "title": c["title"],
                 "messages": [],
-                "ready":    False,
+                "ready": False,
                 "analyzed": False,
-                "llm_id":   c["llm_id"],
+                "llm_id": c["llm_id"],
             }
-        else:
-            if c["title"] != "New Chat":
-                st.session_state.chats[cid]["title"] = c["title"]
+        elif c["title"] != "New Chat":
+            st.session_state.chats[cid]["title"] = c["title"]
 
-        # restore analyzed state
-        chat = st.session_state.chats[cid]
-        if not chat.get("ready") or not chat.get("analyzed"):
-            r2 = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
-            if r2 and r2.status_code == 200:
-                status = r2.json().get("status", "")
-                if status == "complete":
-                    chat["ready"] = chat["analyzed"] = True
-                    if cid not in st.session_state.analysis_cache:
-                        data = _fetch_analysis(cid)
-                        if data:
-                            st.session_state.analysis_cache[cid] = data
-                elif status in ("running", "pending", "ready"):
-                    chat["ready"] = True
+        _sync_chat_status(cid, st.session_state.chats[cid])
+    st.session_state.chats_loaded = True
 
 
 def _new_chat() -> None:
-    r = _api("post", "/chats", json={
-        "title":        "New Chat",
-        "llm_id":       st.session_state.llm_id,
-        "allow_search": st.session_state.allow_search,
-    })
+    r = _api(
+        "post",
+        "/chats",
+        json={
+            "title": "New Chat",
+            "llm_id": st.session_state.llm_id,
+            "allow_search": st.session_state.allow_search,
+        },
+    )
     if r and r.status_code == 201:
         data = r.json()
-        cid  = data["id"]
+        cid = data["id"]
         st.session_state.chats[cid] = {
-            "title": data["title"], "messages": [],
-            "ready": False, "analyzed": False, "llm_id": data["llm_id"],
+            "title": data["title"],
+            "messages": [],
+            "ready": False,
+            "analyzed": False,
+            "llm_id": data["llm_id"],
         }
         st.session_state.current_chat_id = cid
         st.rerun()
@@ -181,6 +198,7 @@ def _switch_chat(cid: str) -> None:
         r = _api("get", f"/chats/{cid}/history")
         if r and r.status_code == 200:
             chat["messages"] = r.json()
+    _sync_chat_status(cid, chat)
     st.rerun()
 
 
@@ -206,7 +224,7 @@ def _upload(cid: str, file) -> tuple[str, str]:
 
 def _poll_ingest(cid: str) -> str:
     bar = st.progress(0, text="Processing PDF …")
-    i   = 0
+    i = 0
     while True:
         time.sleep(POLL_INTERVAL)
         try:
@@ -234,7 +252,7 @@ def _trigger_analysis(cid: str) -> bool:
         return False
 
     bar = st.progress(0, text="🤖 Running agents …")
-    i   = 0
+    i = 0
     while True:
         time.sleep(3)
         try:
@@ -265,11 +283,15 @@ def _fetch_analysis(cid: str) -> Optional[Dict]:
 
 
 # ── Streaming ─────────────────────────────────────────────────────────────────
+_RE_LIST_ITEM = re.compile(r"(\S)\s{0,2}(\d+\.\s+\*\*)")
+_RE_SUMMARY_HDR = re.compile(r"(\S)\s{0,2}(\*\*Summary)")
+_RE_MULTI_NL = re.compile(r"\n{3,}")
+
+
 def _fix_format(text: str) -> str:
-    import re
-    text = re.sub(r'(\S)\s{0,2}(\d+\.\s+\*\*)', r'\1\n\n\2', text)
-    text = re.sub(r'(\S)\s{0,2}(\*\*Summary)',   r'\1\n\n\2', text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
+    text = _RE_LIST_ITEM.sub(r"\1\n\n\2", text)
+    text = _RE_SUMMARY_HDR.sub(r"\1\n\n\2", text)
+    text = _RE_MULTI_NL.sub("\n\n", text)
     return text.strip()
 
 
@@ -290,12 +312,14 @@ def _stream_answer(cid: str, message: str, llm_id: str, allow_search: bool) -> s
     placeholder.markdown(THINKING_HTML, unsafe_allow_html=True)
     full = ""
     try:
+
         def _open_stream():
-            return requests.post(
+            return _http_session().post(
                 f"{BACKEND}/chats/{cid}/stream",
                 headers=_headers(),
                 json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
-                stream=True, timeout=120,
+                stream=True,
+                timeout=120,
             )
 
         with _open_stream() as resp:
@@ -308,9 +332,11 @@ def _stream_answer(cid: str, message: str, llm_id: str, allow_search: bool) -> s
         placeholder.markdown(full, unsafe_allow_html=True)
         return full
     except Exception:
-        r      = _api("post", f"/chats/{cid}/message",
-                      json={"message": message, "llm_id": llm_id,
-                            "allow_search": allow_search})
+        r = _api(
+            "post",
+            f"/chats/{cid}/message",
+            json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
+        )
         answer = r.json().get("answer", "Error.") if r else "Error."
         placeholder.markdown(answer, unsafe_allow_html=True)
         return answer
@@ -323,10 +349,11 @@ if not st.session_state.token:
     render_login_page(BACKEND)
     st.stop()
 
-_load_chats()
+if not st.session_state.chats_loaded:
+    _load_chats()
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
-action = render_sidebar(BACKEND, LLM_OPTIONS, _api)
+action = render_sidebar(LLM_OPTIONS, _api)
 if action == "__new__":
     _new_chat()
 elif action and action.startswith("__select__"):
@@ -336,7 +363,8 @@ elif action and action.startswith("__delete__"):
 
 # ── Landing ───────────────────────────────────────────────────────────────────
 if not st.session_state.current_chat_id:
-    st.markdown("""
+    st.markdown(
+        """
     <div style='display:flex;flex-direction:column;align-items:center;
                 justify-content:center;min-height:60vh;text-align:center'>
         <div style='font-family:Space Mono,monospace;font-size:3rem;
@@ -355,10 +383,12 @@ if not st.session_state.current_chat_id:
             ← Create a new chat to get started
         </div>
     </div>
-    """, unsafe_allow_html=True)
+    """,
+        unsafe_allow_html=True,
+    )
     st.stop()
 
-cid  = st.session_state.current_chat_id
+cid = st.session_state.current_chat_id
 chat = st.session_state.chats[cid]
 
 # ── Chat title ────────────────────────────────────────────────────────────────
@@ -412,9 +442,9 @@ if not chat["ready"]:
 if not chat.get("analyzed"):
     st.markdown(
         '<div class="analysis-banner">'
-        '✅ Paper ready — run the full multi-agent analysis pipeline to extract '
-        'entities, summaries, research gaps, knowledge graph, comparison, and literature review.'
-        '</div>',
+        "✅ Paper ready — run the full multi-agent analysis pipeline to extract "
+        "entities, summaries, research gaps, knowledge graph, comparison, and literature review."
+        "</div>",
         unsafe_allow_html=True,
     )
     if st.button("⬡ Run Analysis", type="primary", use_container_width=True):
@@ -442,10 +472,7 @@ for msg in chat["messages"]:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"], unsafe_allow_html=True)
         if msg["role"] == "assistant" and msg.get("source"):
-            st.caption(
-                f"📌 {msg['source']} "
-                f"· 🎯 confidence {msg.get('confidence', '')}"
-            )
+            st.caption(f"📌 {msg['source']} · 🎯 confidence {msg.get('confidence', '')}")
 
 # ── Chat input ────────────────────────────────────────────────────────────────
 user_input = st.chat_input("Ask anything about your research paper …")
@@ -457,12 +484,11 @@ if user_input:
 
     with st.chat_message("assistant"):
         answer = _stream_answer(
-            cid, user_input,
+            cid,
+            user_input,
             st.session_state.llm_id,
             st.session_state.allow_search,
         )
 
-    chat["messages"].append({
-        "role": "assistant", "content": answer, "source": "stream"
-    })
+    chat["messages"].append({"role": "assistant", "content": answer, "source": "stream"})
     st.rerun()

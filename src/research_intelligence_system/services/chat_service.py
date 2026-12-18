@@ -7,13 +7,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.research_intelligence_system.constants import MAX_HISTORY, MAX_Q_CHARS
 from src.research_intelligence_system.core.qa_system import (
-    invalidate_qa_cache, run_qa_system, stream_qa
+    invalidate_qa_cache,
+    run_qa_system,
+    stream_qa,
 )
 from src.research_intelligence_system.database.chat_repository import (
-    get_chat_messages, save_message, update_chat_title
+    get_chat_messages,
+    save_message,
 )
 from src.research_intelligence_system.services.redis_service import (
-    clear_memory, get_memory, push_message
+    clear_memory,
+    get_memory,
+    push_message,
 )
 from src.research_intelligence_system.rag.vector_store import async_delete_by_chat
 
@@ -27,7 +32,7 @@ logger = get_logger(__name__)
 def _build_history(messages: List[dict]) -> str:
     """Keep last 3 QA pairs — trim long answers to avoid token bloat."""
     recent = messages[-MAX_HISTORY:]
-    parts  = []
+    parts = []
     for m in recent:
         content = m["content"].strip()
         if not content:
@@ -62,9 +67,9 @@ async def process_chat(
     allow_search: bool,
     db: AsyncSession,
 ) -> Dict:
-    memory  = await get_memory(chat_id)
+    memory = await get_memory(chat_id)
     history = _build_history(memory)
-    query   = _build_query(history, user_message)
+    query = _build_query(history, user_message)
 
     logger.info(f"[CHAT] chat_id={chat_id} query={user_message!r}")
 
@@ -90,7 +95,10 @@ async def process_chat(
     await asyncio.gather(
         push_message(chat_id, "assistant", answer),
         save_message(
-            db, chat_id, "assistant", answer,
+            db,
+            chat_id,
+            "assistant",
+            answer,
             source=result.get("source", ""),
             confidence=str(result.get("confidence", "")),
         ),
@@ -105,9 +113,9 @@ async def stream_chat(
     allow_search: bool,
     db: AsyncSession,
 ) -> AsyncIterator[str]:
-    memory  = await get_memory(chat_id)
+    memory = await get_memory(chat_id)
     history = _build_history(memory)
-    query   = _build_query(history, user_message)
+    query = _build_query(history, user_message)
 
     await asyncio.gather(
         push_message(chat_id, "user", user_message),
@@ -117,8 +125,10 @@ async def stream_chat(
     full = ""
     try:
         async for token in stream_qa(
-            query=query, chat_id=chat_id,
-            llm_id=llm_id, allow_search=allow_search,
+            query=query,
+            chat_id=chat_id,
+            llm_id=llm_id,
+            allow_search=allow_search,
         ):
             full += token
             yield token
@@ -133,12 +143,11 @@ async def stream_chat(
             save_message(db, chat_id, "assistant", full, source="stream"),
         )
 
-        
+
 async def load_chat_history(chat_id: str, db: AsyncSession) -> List[dict]:
     msgs = await get_chat_messages(db, chat_id)
     return [
-        {"role": m.role, "content": m.content,
-         "source": m.source, "confidence": m.confidence}
+        {"role": m.role, "content": m.content, "source": m.source, "confidence": m.confidence}
         for m in msgs
     ]
 
@@ -157,10 +166,10 @@ async def delete_chat_session(chat_id: str) -> None:
     await asyncio.gather(
         clear_memory(chat_id),
         asyncio.to_thread(invalidate_qa_cache, chat_id),
-        async_delete_by_chat(chat_id),   # delete from Qdrant
-        _safe_delete_graph(),            # delete from Neo4j (non-fatal)
+        async_delete_by_chat(chat_id),  # delete from Qdrant
+        _safe_delete_graph(),  # delete from Neo4j (non-fatal)
     )
-    # delete PDF files from disk
+    # delete PDF files from disk without blocking the event loop
     chat_dir = os.path.join("artifacts/data", chat_id)
     if os.path.exists(chat_dir):
-        shutil.rmtree(chat_dir)
+        await asyncio.to_thread(shutil.rmtree, chat_dir)

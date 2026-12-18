@@ -4,7 +4,7 @@
 
 This document describes the code currently present in the repository. AMARIS is a local/full-stack research-paper analysis application: Streamlit is the browser-facing UI, FastAPI is the API boundary, PostgreSQL is durable application storage, Redis holds ephemeral state, Qdrant holds paper chunk vectors, Neo4j holds knowledge-graph data, Groq supplies hosted generation, and arXiv/Tavily provide external research context.
 
-The primary runtime entry points are `api/main.py` and `frontend/app.py`. Legacy root-level files (`app.py`, `main.py`, and `template.py`) are archived under `archive/`. `go-through.js` is a Word-document generator, not an application service.
+The primary runtime entry points are `api/main.py`, `src/research_intelligence_system/worker.py`, and `frontend/app.py`.
 
 ## 2. Component architecture
 
@@ -273,17 +273,11 @@ For production, replace Compose credentials and volumes with managed or hardened
 ## 12. Operational constraints and technical debt
 
 1. Remaining in-memory caches (BM25, vector-search, reranker, QA-answer cache) are per-process caches; invalidation does not broadcast across multiple API workers.
-2. `go-through.js` contains a valuable historical design narrative but includes claims, component counts, and implementation details that differ from the current source. Treat it as supplementary project material, not the source of truth.
 
-## 13. Supporting and non-runtime modules
+## 13. Supporting modules
 
-- `scripts/corpus_collector.py`: corpus acquisition utility.
-- `scripts/chronological_ingestion.py`: batching/ordered ingestion helper for graph-evolution experiments; it references evolution endpoints that are not registered in the current API routers.
-- `inference/summarization_model.py`: standalone FLAN-T5-small + LoRA abstract summarizer, separate from the BART/Groq web pipeline.
-- `inference/ner_model.py` and `inference/inference_classification_model.py`: standalone inference helpers, not wired into the API flow.
 - `evaluation/`: reproducible evaluation harness (`datasets/` benchmark JSONL files and arXiv downloader, `runners/` for retrieval/answer/triple/summary/cost ablations, and `run.py` CLI generating dated reports and `docs/EVALUATION.md`), sharing metrics with `src/research_intelligence_system/evaluation/metrics.py`.
-- `research/*.ipynb`: experiments and ablation notebooks.
-- `archive/template.py`: historical repository scaffold generator; not part of the web runtime.
+- `scripts/`: verification and maintenance utilities (`smoke_test.py`, `backfill_paper_id.py`, `find_orphans.py`).
 
 ## 14. Configuration reference
 

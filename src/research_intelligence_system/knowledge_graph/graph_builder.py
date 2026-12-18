@@ -2,6 +2,7 @@
 graph_builder.py — Orchestrates knowledge graph construction
 Takes entities + triples from agents → stores in Neo4j
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,17 +18,16 @@ _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="graph_builder")
 
 
 class GraphBuilder:
-
     def __init__(self):
         self.neo4j = Neo4jService()
 
     def _build_sync(
         self,
-        chat_id:  str,
+        chat_id: str,
         paper_id: str,
         filename: str,
         entities: Dict[str, Any],
-        triples:  List[Dict],
+        triples: List[Dict],
     ) -> None:
         """Sync graph build — runs in threadpool."""
 
@@ -49,7 +49,9 @@ class GraphBuilder:
                         MATCH (m:Model {name: $name, chat_id: $chat_id})
                         MERGE (p)-[:CONTAINS_MODEL]->(m)
                         """,
-                        paper_id=paper_id, name=str(model), chat_id=chat_id,
+                        paper_id=paper_id,
+                        name=str(model),
+                        chat_id=chat_id,
                     )
                 for dataset in entities.get("datasets", [])[:20]:
                     tx.run(
@@ -58,7 +60,9 @@ class GraphBuilder:
                         MATCH (d:Dataset {name: $name, chat_id: $chat_id})
                         MERGE (p)-[:USES_DATASET]->(d)
                         """,
-                        paper_id=paper_id, name=str(dataset), chat_id=chat_id,
+                        paper_id=paper_id,
+                        name=str(dataset),
+                        chat_id=chat_id,
                     )
                 tx.commit()
 
@@ -74,10 +78,10 @@ class GraphBuilder:
 
     async def build(
         self,
-        chat_id:  str,
+        chat_id: str,
         paper_id: str,
         entities: Dict[str, Any],
-        triples:  List[Dict],
+        triples: List[Dict],
         filename: str = "",
     ) -> None:
         """
@@ -88,7 +92,11 @@ class GraphBuilder:
         await loop.run_in_executor(
             _POOL,
             self._build_sync,
-            chat_id, paper_id, filename, entities, triples,
+            chat_id,
+            paper_id,
+            filename,
+            entities,
+            triples,
         )
 
     async def delete_chat_graph(self, chat_id: str) -> None:

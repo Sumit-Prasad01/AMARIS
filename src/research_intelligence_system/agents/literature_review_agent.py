@@ -1,11 +1,10 @@
 """
 literature_review_agent.py — LangGraph-based literature review generator
 """
+
 from __future__ import annotations
 
-import json
-import re
-from typing import Any, Dict, List, TypedDict
+from typing import Any, Dict, List, Optional, TypedDict
 
 from langchain_groq import ChatGroq
 from langgraph.graph import END, StateGraph
@@ -18,23 +17,27 @@ from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
     run_in_context,
 )
+from src.research_intelligence_system.utils.text_utils import (
+    clean_hyphenated_text,
+    parse_llm_json,
+)
 
 logger = get_logger(__name__)
 
 
 # ── State ─────────────────────────────────────────────────────────────────────
 class LitReviewState(TypedDict):
-    chat_id:               str
-    llm_id:                str
-    paper_analyses:        List[Any]
-    comparison:            Dict[str, Any]
-    themes:                List[str]
-    review_text:           str
+    chat_id: str
+    llm_id: str
+    paper_analyses: List[Any]
+    comparison: Dict[str, Any]
+    themes: List[str]
+    review_text: str
     research_gaps_summary: str
-    future_directions:     str
-    overall_quality:       float
-    retry_count:           int
-    error:                 str
+    future_directions: str
+    overall_quality: float
+    retry_count: int
+    error: str
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
@@ -44,10 +47,9 @@ def _get_llm(llm_id: str) -> ChatGroq:
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
+
 def _clean_text(text: str) -> str:
-    text = re.sub(r'(\w+)-\s+(\w+)', r'\1\2', text)
-    text = re.sub(r'\s{2,}', ' ', text)
-    return text.strip()
+    return clean_hyphenated_text(text)
 
 
 def _parse_json_safe(raw: str) -> Dict:
@@ -56,25 +58,7 @@ def _parse_json_safe(raw: str) -> Dict:
     Handles markdown fences, prose preamble, single-quote dicts.
     Does NOT collapse structural newlines.
     """
-    raw = re.sub(r'```(?:json)?\s*', '', raw)
-    raw = re.sub(r'```\s*$', '', raw, flags=re.MULTILINE)
-    raw = raw.strip()
-
-    # fast path
-    try:
-        return json.loads(raw)
-    except json.JSONDecodeError:
-        pass
-
-    json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-    if not json_match:
-        raise ValueError("No JSON object found in response")
-
-    cleaned = json_match.group()
-    cleaned = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', ' ', cleaned)
-    cleaned = re.sub(r"(?<=[{,])\s*'([^']+)'\s*:", r' "\1":', cleaned)
-    cleaned = re.sub(r":\s*'([^']*)'", r': "\1"', cleaned)
-    return json.loads(cleaned)
+    return parse_llm_json(raw)
 
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
@@ -154,6 +138,7 @@ First character: {{   Last character: }}
 
 # ── Nodes ─────────────────────────────────────────────────────────────────────
 
+
 def _extract_themes_node(state: LitReviewState) -> LitReviewState:
     logger.info(f"[LIT REVIEW] extracting themes chat_id={state['chat_id']}")
 
@@ -164,20 +149,20 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
     # wait before LLM call
     sync_wait_for_groq(state["llm_id"], "lit_review_themes")
 
-    papers_summary = "\n".join([
-        f"Paper {i+1} ({a.filename or 'Unknown'}):\n"
-        f"  Summary: {(a.refined_summary or '')[:300]}\n"
-        f"  Methods: {', '.join((a.entities or {}).get('methods', [])[:5])}\n"
-        f"  Tasks:   {', '.join((a.entities or {}).get('tasks',   [])[:5])}"
-        for i, a in enumerate(analyses)
-    ])
+    papers_summary = "\n".join(
+        [
+            f"Paper {i + 1} ({a.filename or 'Unknown'}):\n"
+            f"  Summary: {(a.refined_summary or '')[:300]}\n"
+            f"  Methods: {', '.join((a.entities or {}).get('methods', [])[:5])}\n"
+            f"  Tasks:   {', '.join((a.entities or {}).get('tasks', [])[:5])}"
+            for i, a in enumerate(analyses)
+        ]
+    )
 
     try:
-        llm      = _get_llm(state["llm_id"])
-        response = llm.invoke(_THEME_EXTRACTION_PROMPT.format(
-            papers_summary=papers_summary[:3000]
-        ))
-        notify_groq_complete()   # ← update _last_call to NOW (after LLM responded)
+        llm = _get_llm(state["llm_id"])
+        response = llm.invoke(_THEME_EXTRACTION_PROMPT.format(papers_summary=papers_summary[:3000]))
+        notify_groq_complete()  # ← update _last_call to NOW (after LLM responded)
         record_llm_usage(state["llm_id"], response)
 
         result = _parse_json_safe(response.content.strip())
@@ -187,7 +172,7 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
         return {**state, "themes": themes, "error": ""}
 
     except Exception as e:
-        notify_groq_complete()   # always update even on failure
+        notify_groq_complete()  # always update even on failure
         logger.warning(f"[LIT REVIEW] theme extraction failed: {e}")
         all_methods: List[str] = []
         for a in analyses:
@@ -197,29 +182,27 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
 
 
 def _generate_review_node(state: LitReviewState) -> LitReviewState:
-    logger.info(f"[LIT REVIEW] generating review attempt={state['retry_count']+1}")
+    logger.info(f"[LIT REVIEW] generating review attempt={state['retry_count'] + 1}")
 
     # wait before LLM call — enforces gap since themes call completed
     sync_wait_for_groq(state["llm_id"], "lit_review_generate")
 
-    analyses   = state["paper_analyses"]
-    themes     = state.get("themes", [])
+    analyses = state["paper_analyses"]
+    themes = state.get("themes", [])
     comparison = state.get("comparison", {})
 
     papers_text = ""
     for i, a in enumerate(analyses, 1):
-        entities  = a.entities or {}
-        gaps      = a.research_gaps or []
-        gaps_text = "; ".join([
-            g["gap"] if isinstance(g, dict) else str(g) for g in gaps[:3]
-        ])
+        entities = a.entities or {}
+        gaps = a.research_gaps or []
+        gaps_text = "; ".join([g["gap"] if isinstance(g, dict) else str(g) for g in gaps[:3]])
         papers_text += (
             f"\nPaper {i}: {a.filename or f'Paper {i}'}\n"
             f"Summary:       {(a.refined_summary or '')[:400]}\n"
-            f"Models:        {', '.join(entities.get('models',   [])[:6])}\n"
+            f"Models:        {', '.join(entities.get('models', [])[:6])}\n"
             f"Datasets:      {', '.join(entities.get('datasets', [])[:6])}\n"
-            f"Metrics:       {', '.join(entities.get('metrics',  [])[:6])}\n"
-            f"Methods:       {', '.join(entities.get('methods',  [])[:6])}\n"
+            f"Metrics:       {', '.join(entities.get('metrics', [])[:6])}\n"
+            f"Methods:       {', '.join(entities.get('methods', [])[:6])}\n"
             f"Quality Score: {a.quality_score or 0:.1f}/10\n"
             f"Key Gaps:      {gaps_text}\n---"
         )
@@ -231,34 +214,32 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
             f"Positioning: {comparison.get('positioning', '')[:300]}"
         )
 
-    themes_text = "\n".join([
-        f"- {t['gap'] if isinstance(t, dict) else t}" for t in themes
-    ])
+    themes_text = "\n".join([f"- {t['gap'] if isinstance(t, dict) else t}" for t in themes])
 
     prompt = _REVIEW_PROMPT.format(
-        papers_text = papers_text[:4000],
-        themes      = themes_text or "No themes extracted.",
-        comparison  = comp_text   or "No comparison data available.",
+        papers_text=papers_text[:4000],
+        themes=themes_text or "No themes extracted.",
+        comparison=comp_text or "No comparison data available.",
     )
 
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()   # ← update _last_call immediately after LLM responds
+        notify_groq_complete()  # ← update _last_call immediately after LLM responds
         record_llm_usage(state["llm_id"], response)
 
-        raw    = response.content.strip()
+        raw = response.content.strip()
         result = _parse_json_safe(raw)
 
-        review_text           = result.get("review_text",           "")
+        review_text = result.get("review_text", "")
         research_gaps_summary = result.get("research_gaps_summary", "")
-        future_directions     = result.get("future_directions",     "")
-        overall_quality       = float(result.get("overall_quality", 7.0))
+        future_directions = result.get("future_directions", "")
+        overall_quality = float(result.get("overall_quality", 7.0))
 
         review_text = review_text.replace("[PARA]", "\n\n")
-        review_text           = _clean_text(review_text)
+        review_text = _clean_text(review_text)
         research_gaps_summary = _clean_text(research_gaps_summary)
-        future_directions     = _clean_text(future_directions)
+        future_directions = _clean_text(future_directions)
 
         if len(review_text) < 800 and state["retry_count"] < 2:
             logger.warning(f"[LIT REVIEW] review too short ({len(review_text)} chars) — retrying")
@@ -267,20 +248,21 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
         logger.info(f"[LIT REVIEW] generated {len(review_text)} chars quality={overall_quality}")
         return {
             **state,
-            "review_text":           review_text,
+            "review_text": review_text,
             "research_gaps_summary": research_gaps_summary,
-            "future_directions":     future_directions,
-            "overall_quality":       overall_quality,
-            "error":                 "",
+            "future_directions": future_directions,
+            "overall_quality": overall_quality,
+            "error": "",
         }
 
     except Exception as e:
-        notify_groq_complete()   # always update even on failure
-        logger.warning(f"[LIT REVIEW] generation failed attempt {state['retry_count']+1}: {e}")
+        notify_groq_complete()  # always update even on failure
+        logger.warning(f"[LIT REVIEW] generation failed attempt {state['retry_count'] + 1}: {e}")
         return {**state, "error": str(e), "retry_count": state["retry_count"] + 1}
 
 
 # ── Graph ─────────────────────────────────────────────────────────────────────
+
 
 def _should_retry(state: LitReviewState) -> str:
     if state.get("error") and state["retry_count"] < 2:
@@ -290,14 +272,18 @@ def _should_retry(state: LitReviewState) -> str:
 
 def _build_graph():
     graph = StateGraph(LitReviewState)
-    graph.add_node("extract_themes",  _extract_themes_node)
+    graph.add_node("extract_themes", _extract_themes_node)
     graph.add_node("generate_review", _generate_review_node)
     graph.set_entry_point("extract_themes")
     graph.add_edge("extract_themes", "generate_review")
-    graph.add_conditional_edges("generate_review", _should_retry, {
-        "generate_review": "generate_review",
-        END:               END,
-    })
+    graph.add_conditional_edges(
+        "generate_review",
+        _should_retry,
+        {
+            "generate_review": "generate_review",
+            END: END,
+        },
+    )
     return graph.compile()
 
 
@@ -306,16 +292,16 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
-class LiteratureReviewAgent:
 
+class LiteratureReviewAgent:
     def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
         self.llm_id = llm_id
 
     async def generate(
         self,
-        chat_id:    str,
-        analyses:   List[Any],
-        comparison: Dict[str, Any] = {},
+        chat_id: str,
+        analyses: List[Any],
+        comparison: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         NOTE: wait_for_groq is called INSIDE each node (sync_wait_for_groq),
@@ -323,27 +309,25 @@ class LiteratureReviewAgent:
         Do NOT add wait_for_groq here — it would double-count the token budget.
         """
         initial_state: LitReviewState = {
-            "chat_id":               chat_id,
-            "llm_id":                self.llm_id,
-            "paper_analyses":        analyses,
-            "comparison":            comparison,
-            "themes":                [],
-            "review_text":           "",
+            "chat_id": chat_id,
+            "llm_id": self.llm_id,
+            "paper_analyses": analyses,
+            "comparison": comparison or {},
+            "themes": [],
+            "review_text": "",
             "research_gaps_summary": "",
-            "future_directions":     "",
-            "overall_quality":       0.0,
-            "retry_count":           0,
-            "error":                 "",
+            "future_directions": "",
+            "overall_quality": 0.0,
+            "retry_count": 0,
+            "error": "",
         }
 
-        result = await run_in_context(
-            None, lambda: _graph.invoke(initial_state)
-        )
+        result = await run_in_context(None, lambda: _graph.invoke(initial_state))
 
         return {
-            "themes":                result.get("themes",                []),
-            "review_text":           result.get("review_text",           ""),
+            "themes": result.get("themes", []),
+            "review_text": result.get("review_text", ""),
             "research_gaps_summary": result.get("research_gaps_summary", ""),
-            "future_directions":     result.get("future_directions",     ""),
-            "overall_quality":       result.get("overall_quality",       0.0),
+            "future_directions": result.get("future_directions", ""),
+            "overall_quality": result.get("overall_quality", 0.0),
         }

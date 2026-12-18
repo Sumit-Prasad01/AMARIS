@@ -14,6 +14,7 @@ under-count that caused cascade 429s on all subsequent stages.
 The public evaluate() method does NOT call wait_for_groq — the nodes handle it.
 ─────────────────────────────────────────────────────────────────────────────
 """
+
 from __future__ import annotations
 
 import json
@@ -38,26 +39,30 @@ logger = get_logger(__name__)
 
 # ── State ─────────────────────────────────────────────────────────────────────
 class CriticState(TypedDict):
-    paper_id:               str
-    llm_id:                 str
-    summaries:              Dict[str, str]
-    entities:               Dict[str, Any]
-    chunks:                 List[str]
-    refined_summary:        str
-    quality_score:          float
-    missing_entities:       List[str]
-    inconsistencies:        List[str]
-    hallucination_score:    float
+    paper_id: str
+    llm_id: str
+    summaries: Dict[str, str]
+    entities: Dict[str, Any]
+    chunks: List[str]
+    refined_summary: str
+    quality_score: float
+    missing_entities: List[str]
+    inconsistencies: List[str]
+    hallucination_score: float
     hallucinated_sentences: List[str]
-    critic_attempts:        int
-    hallucination_checked:  bool
-    error:                  str
-    _feedback:              str
+    critic_attempts: int
+    hallucination_checked: bool
+    error: str
+    _feedback: str
 
 
-_QUALITY_THRESHOLD       = 7.0
+_QUALITY_THRESHOLD = 7.0
 _HALLUCINATION_THRESHOLD = 0.3
-_MAX_ATTEMPTS            = 2
+_MAX_ATTEMPTS = 2
+
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_QUALITY_SCORE_RE = re.compile(r'"quality_score"\s*:\s*([\d.]+)')
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
@@ -70,12 +75,14 @@ def _get_summary_to_evaluate(summaries: Dict[str, str]) -> str:
         return summaries["comprehensive"]
     if summaries.get("overall"):
         return summaries["overall"]
-    return " ".join([
-        summaries.get("abstract",    ""),
-        summaries.get("methodology", ""),
-        summaries.get("results",     ""),
-        summaries.get("conclusion",  ""),
-    ]).strip()
+    return " ".join(
+        [
+            summaries.get("abstract", ""),
+            summaries.get("methodology", ""),
+            summaries.get("results", ""),
+            summaries.get("conclusion", ""),
+        ]
+    ).strip()
 
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
@@ -157,38 +164,27 @@ Return ONLY the rewritten summary text, no explanation, no headers."""
 # ── Hallucination check (sync, runs inside critic pipeline) ──────────────────
 def _check_hallucination_sync(
     summary: str,
-    chunks:  List[str],
+    chunks: List[str],
 ) -> Dict:
     """Run NLI-based hallucination check synchronously within critic pipeline."""
     if not chunks or not summary:
         return {"hallucination_score": 0.0, "hallucinated_sentences": []}
 
     try:
-        # always use singleton from hallucination_detector — never create new CrossEncoder
-        from src.research_intelligence_system.agents.hallucination_detector import get_cross_encoder
-        model = get_cross_encoder()
+        from src.research_intelligence_system.agents.hallucination_detector import (
+            _compute_hallucination_sync,
+            get_cross_encoder,
+        )
 
+        model = get_cross_encoder()
         if model is None:
             return {"hallucination_score": 0.0, "hallucinated_sentences": []}
 
-        sentences = re.split(r'(?<=[.!?])\s+', summary.strip())
-        sentences = [s.strip() for s in sentences if len(s.strip()) >= 20][:15]
-
-        hallucinated = []
-        for sentence in sentences:
-            pairs  = [(sentence, chunk[:512]) for chunk in chunks[:8]]
-            scores = model.predict(pairs)
-            if float(scores.max()) <= 0.0:
-                hallucinated.append(sentence)
-
-        total = len(sentences)
-        rate  = len(hallucinated) / total if total > 0 else 0.0
-
+        res = _compute_hallucination_sync(summary, chunks, max_chunks=8, model=model)
         return {
-            "hallucination_score":    round(rate, 4),
-            "hallucinated_sentences": hallucinated[:5],
+            "hallucination_score": res["hallucination_score"],
+            "hallucinated_sentences": res["hallucinated_sentences"],
         }
-
     except Exception as e:
         logger.warning(f"[CRITIC] hallucination check failed: {e}")
         return {"hallucination_score": 0.0, "hallucinated_sentences": []}
@@ -197,77 +193,76 @@ def _check_hallucination_sync(
 # ── Nodes ─────────────────────────────────────────────────────────────────────
 def _critic_node(state: CriticState) -> CriticState:
     """Evaluate comprehensive summary quality and identify gaps."""
-    logger.info(f"[CRITIC] paper_id={state['paper_id']} attempt={state['critic_attempts']+1}")
+    logger.info(f"[CRITIC] paper_id={state['paper_id']} attempt={state['critic_attempts'] + 1}")
 
     summary = _get_summary_to_evaluate(state["summaries"])
     if not summary or len(summary) < 50:
         return {
             **state,
-            "error":           "no summary to evaluate",
+            "error": "no summary to evaluate",
             "critic_attempts": state["critic_attempts"] + 1,
         }
 
     entities = state.get("entities", {})
-    prompt   = _CRITIC_PROMPT.format(
-        summary  = summary[:3000],
-        models   = ", ".join(entities.get("models",   [])[:10]),
-        datasets = ", ".join(entities.get("datasets", [])[:10]),
-        metrics  = ", ".join(entities.get("metrics",  [])[:10]),
-        methods  = ", ".join(entities.get("methods",  [])[:10]),
+    prompt = _CRITIC_PROMPT.format(
+        summary=summary[:3000],
+        models=", ".join(entities.get("models", [])[:10]),
+        datasets=", ".join(entities.get("datasets", [])[:10]),
+        metrics=", ".join(entities.get("metrics", [])[:10]),
+        methods=", ".join(entities.get("methods", [])[:10]),
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
     sync_wait_for_groq(state["llm_id"], "critic")
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()   # ← update _last_call to NOW
+        notify_groq_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         raw = response.content.strip()
 
-        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+        json_match = _JSON_OBJ_RE.search(raw)
         if not json_match:
             raise ValueError("No JSON in critic response")
 
-        cleaned = json_match.group()
-        cleaned = re.sub(r'[\x00-\x1f\x7f]', ' ', cleaned)
+        cleaned = _CONTROL_CHARS_RE.sub(" ", json_match.group())
 
         try:
             evaluation = json.loads(cleaned)
         except json.JSONDecodeError:
-            quality = re.search(r'"quality_score"\s*:\s*([\d.]+)', cleaned)
+            quality = _QUALITY_SCORE_RE.search(cleaned)
             evaluation = {
-                "quality_score":    float(quality.group(1)) if quality else 5.0,
+                "quality_score": float(quality.group(1)) if quality else 5.0,
                 "missing_entities": [],
-                "inconsistencies":  [],
-                "feedback":         "Parse error — accepted as-is",
+                "inconsistencies": [],
+                "feedback": "Parse error — accepted as-is",
             }
 
-        quality_score    = float(evaluation.get("quality_score", 5.0))
+        quality_score = float(evaluation.get("quality_score", 5.0))
         missing_entities = evaluation.get("missing_entities", [])
-        inconsistencies  = evaluation.get("inconsistencies", [])
-        feedback         = evaluation.get("feedback", "")
+        inconsistencies = evaluation.get("inconsistencies", [])
+        feedback = evaluation.get("feedback", "")
 
         logger.info(f"[CRITIC] quality_score={quality_score} missing={len(missing_entities)}")
 
         return {
             **state,
-            "quality_score":    quality_score,
+            "quality_score": quality_score,
             "missing_entities": missing_entities,
-            "inconsistencies":  inconsistencies,
-            "refined_summary":  summary,
-            "_feedback":        feedback,
-            "error":            "",
+            "inconsistencies": inconsistencies,
+            "refined_summary": summary,
+            "_feedback": feedback,
+            "error": "",
         }
 
     except Exception as e:
-        notify_groq_complete()   # always notify even on failure
+        notify_groq_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] evaluation failed: {e}")
         return {
             **state,
-            "error":           str(e),
-            "quality_score":   5.0,
+            "error": str(e),
+            "quality_score": 5.0,
             "refined_summary": _get_summary_to_evaluate(state["summaries"]),
             "critic_attempts": state["critic_attempts"] + 1,
         }
@@ -277,23 +272,20 @@ def _refine_node(state: CriticState) -> CriticState:
     """Refine summary based on critic quality feedback."""
     logger.info(f"[CRITIC] refining summary paper_id={state['paper_id']}")
 
-    current_summary = (
-        state.get("refined_summary")
-        or _get_summary_to_evaluate(state["summaries"])
-    )
+    current_summary = state.get("refined_summary") or _get_summary_to_evaluate(state["summaries"])
 
     prompt = _REFINE_PROMPT.format(
-        summary          = current_summary[:3000],
-        feedback         = state.get("_feedback", "Improve completeness and include specific numbers"),
-        missing_entities = ", ".join(state.get("missing_entities", [])[:15]),
+        summary=current_summary[:3000],
+        feedback=state.get("_feedback", "Improve completeness and include specific numbers"),
+        missing_entities=", ".join(state.get("missing_entities", [])[:15]),
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
     sync_wait_for_groq(state["llm_id"], "critic_refine")
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()   # ← update _last_call to NOW
+        notify_groq_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
@@ -302,15 +294,15 @@ def _refine_node(state: CriticState) -> CriticState:
             **state,
             "refined_summary": refined,
             "critic_attempts": state["critic_attempts"] + 1,
-            "error":           "",
+            "error": "",
         }
 
     except Exception as e:
-        notify_groq_complete()   # always notify even on failure
+        notify_groq_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] refinement failed: {e}")
         return {
             **state,
-            "error":           str(e),
+            "error": str(e),
             "critic_attempts": state["critic_attempts"] + 1,
         }
 
@@ -324,7 +316,7 @@ def _hallucination_check_node(state: CriticState) -> CriticState:
         return state
 
     summary = state.get("refined_summary") or _get_summary_to_evaluate(state["summaries"])
-    chunks  = state.get("chunks", [])
+    chunks = state.get("chunks", [])
 
     logger.info(f"[CRITIC] hallucination check paper_id={state['paper_id']}")
     result = _check_hallucination_sync(summary, chunks)
@@ -333,16 +325,15 @@ def _hallucination_check_node(state: CriticState) -> CriticState:
     hall_sents = result["hallucinated_sentences"]
 
     logger.info(
-        f"[CRITIC] hallucination_score={hall_score:.2f} "
-        f"hallucinated_sentences={len(hall_sents)}"
+        f"[CRITIC] hallucination_score={hall_score:.2f} hallucinated_sentences={len(hall_sents)}"
     )
 
     return {
         **state,
-        "hallucination_score":    hall_score,
+        "hallucination_score": hall_score,
         "hallucinated_sentences": hall_sents,
-        "hallucination_checked":  True,
-        "error":                  "",
+        "hallucination_checked": True,
+        "error": "",
     }
 
 
@@ -350,23 +341,23 @@ def _hallucination_refine_node(state: CriticState) -> CriticState:
     """Targeted refinement for hallucinated sentences."""
     logger.info(f"[CRITIC] hallucination refinement paper_id={state['paper_id']}")
 
-    current_summary    = state.get("refined_summary") or _get_summary_to_evaluate(state["summaries"])
+    current_summary = state.get("refined_summary") or _get_summary_to_evaluate(state["summaries"])
     hallucinated_sents = state.get("hallucinated_sentences", [])
-    chunks             = state.get("chunks", [])
-    source_context     = " ".join(chunks[:5])[:2000]
+    chunks = state.get("chunks", [])
+    source_context = " ".join(chunks[:5])[:2000]
 
     prompt = _HALLUCINATION_REFINE_PROMPT.format(
-        summary                = current_summary[:3000],
-        hallucinated_sentences = "\n".join([f"- {s}" for s in hallucinated_sents]),
-        source_context         = source_context,
+        summary=current_summary[:3000],
+        hallucinated_sentences="\n".join([f"- {s}" for s in hallucinated_sents]),
+        source_context=source_context,
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
     sync_wait_for_groq(state["llm_id"], "critic_refine")
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()   # ← update _last_call to NOW
+        notify_groq_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
@@ -374,11 +365,11 @@ def _hallucination_refine_node(state: CriticState) -> CriticState:
         return {
             **state,
             "refined_summary": refined,
-            "error":           "",
+            "error": "",
         }
 
     except Exception as e:
-        notify_groq_complete()   # always notify even on failure
+        notify_groq_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] hallucination refinement failed: {e}")
         return {**state, "error": str(e)}
 
@@ -399,7 +390,7 @@ def _should_refine(state: CriticState) -> str:
     if state.get("error"):
         return "accept"
 
-    score    = state.get("quality_score", 0.0)
+    score = state.get("quality_score", 0.0)
     attempts = state.get("critic_attempts", 0)
 
     if score < _QUALITY_THRESHOLD and attempts < _MAX_ATTEMPTS:
@@ -434,27 +425,39 @@ def _should_hallucination_refine(state: CriticState) -> str:
 def _build_graph() -> Any:
     graph = StateGraph(CriticState)
 
-    graph.add_node("critic",               _critic_node)
-    graph.add_node("refine",               _refine_node)
-    graph.add_node("hallucination_check",  _hallucination_check_node)
+    graph.add_node("critic", _critic_node)
+    graph.add_node("refine", _refine_node)
+    graph.add_node("hallucination_check", _hallucination_check_node)
     graph.add_node("hallucination_refine", _hallucination_refine_node)
-    graph.add_node("accept",               _accept_node)
+    graph.add_node("accept", _accept_node)
 
     graph.set_entry_point("critic")
 
-    graph.add_conditional_edges("critic", _should_refine, {
-        "refine":              "refine",
-        "hallucination_check": "hallucination_check",
-        "accept":              "accept",
-    })
-    graph.add_conditional_edges("refine", _after_refine, {
-        "critic":              "critic",
-        "hallucination_check": "hallucination_check",
-    })
-    graph.add_conditional_edges("hallucination_check", _should_hallucination_refine, {
-        "hallucination_refine": "hallucination_refine",
-        "accept":               "accept",
-    })
+    graph.add_conditional_edges(
+        "critic",
+        _should_refine,
+        {
+            "refine": "refine",
+            "hallucination_check": "hallucination_check",
+            "accept": "accept",
+        },
+    )
+    graph.add_conditional_edges(
+        "refine",
+        _after_refine,
+        {
+            "critic": "critic",
+            "hallucination_check": "hallucination_check",
+        },
+    )
+    graph.add_conditional_edges(
+        "hallucination_check",
+        _should_hallucination_refine,
+        {
+            "hallucination_refine": "hallucination_refine",
+            "accept": "accept",
+        },
+    )
     graph.add_edge("hallucination_refine", "accept")
     graph.add_edge("accept", END)
 
@@ -466,16 +469,15 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class CriticAgent:
-
     def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
         self.llm_id = llm_id
 
     async def evaluate(
         self,
-        paper_id:  str,
+        paper_id: str,
         summaries: Dict[str, str],
-        entities:  Dict[str, Any],
-        chunks:    Optional[List[str]] = None,
+        entities: Dict[str, Any],
+        chunks: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Evaluate and refine the comprehensive summary.
@@ -487,33 +489,31 @@ class CriticAgent:
         after this method — the nodes handle all throttling internally.
         """
         initial_state: CriticState = {
-            "paper_id":               paper_id,
-            "llm_id":                 self.llm_id,
-            "summaries":              summaries,
-            "entities":               entities,
-            "chunks":                 chunks or [],
-            "refined_summary":        "",
-            "quality_score":          0.0,
-            "missing_entities":       [],
-            "inconsistencies":        [],
-            "hallucination_score":    0.0,
+            "paper_id": paper_id,
+            "llm_id": self.llm_id,
+            "summaries": summaries,
+            "entities": entities,
+            "chunks": chunks or [],
+            "refined_summary": "",
+            "quality_score": 0.0,
+            "missing_entities": [],
+            "inconsistencies": [],
+            "hallucination_score": 0.0,
             "hallucinated_sentences": [],
-            "critic_attempts":        0,
-            "hallucination_checked":  False,
-            "error":                  "",
-            "_feedback":              "",
+            "critic_attempts": 0,
+            "hallucination_checked": False,
+            "error": "",
+            "_feedback": "",
         }
 
-        result = await run_in_context(
-            None, lambda: _graph.invoke(initial_state)
-        )
+        result = await run_in_context(None, lambda: _graph.invoke(initial_state))
 
         return {
-            "refined_summary":        result.get("refined_summary", ""),
-            "quality_score":          result.get("quality_score", 0.0),
-            "missing_entities":       result.get("missing_entities", []),
-            "inconsistencies":        result.get("inconsistencies", []),
-            "hallucination_score":    result.get("hallucination_score", 0.0),
+            "refined_summary": result.get("refined_summary", ""),
+            "quality_score": result.get("quality_score", 0.0),
+            "missing_entities": result.get("missing_entities", []),
+            "inconsistencies": result.get("inconsistencies", []),
+            "hallucination_score": result.get("hallucination_score", 0.0),
             "hallucinated_sentences": result.get("hallucinated_sentences", []),
-            "critic_validated":       result.get("quality_score", 0.0) >= _QUALITY_THRESHOLD,
+            "critic_validated": result.get("quality_score", 0.0) >= _QUALITY_THRESHOLD,
         }

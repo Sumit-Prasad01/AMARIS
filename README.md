@@ -78,13 +78,8 @@ flowchart LR
 | `src/research_intelligence_system/database/` | Async SQLAlchemy models and repositories. |
 | `src/research_intelligence_system/services/` | Auth, chat lifecycle, and Redis services. |
 | `src/research_intelligence_system/tools/` | arXiv discovery and Tavily web-search integration. |
-| `src/research_intelligence_system/scripts/` | Corpus collection and chronological-ingestion utilities. |
-| `src/research_intelligence_system/inference/` | Standalone/fine-tuning inference helpers; not the primary web runtime. |
-| `research/` | Experiment and ablation notebooks. |
 | `scripts/` | Verification and maintenance utilities (`smoke_test.py`, `backfill_paper_id.py`, `find_orphans.py`). |
 | `tests/` | Unit (`tests/unit`), integration (`tests/integration`), fakes (`tests/fakes.py`), and sample PDFs (`tests/fixtures/`). |
-| `archive/` | Legacy/scaffolding files (`app.py`, `main.py`, `template.py`); not part of the active runtime. |
-| `go-through.js` | A `docx` generator containing project narrative; it is reference material, not a runtime component. |
 | `System-Architecture.md` | Detailed implementation architecture. |
 
 ## Prerequisites
@@ -249,7 +244,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - **Upload & compute bounds:** `/chats/{id}/upload` validates `.pdf` extension, checks `%PDF-` magic bytes and the `50 MB` limit while streaming chunks (without loading huge uploads into RAM), sanitizes filenames, and enforces per-chat file count (`20`) and per-user storage (`250 MB`) quotas; PDF parsing caps documents at `300` pages.
 - **Prompt injection & Cypher safety:** Untrusted PDF chunks, paper analysis context, and web results are sanitized via `prompt_guard` (stripping/logging known override patterns) and wrapped inside `<untrusted_...>` passive-data tags. Neo4j queries parameterize all values and allowlist node labels / Cypher relationship identifiers.
 - **Startup & HTTP hardening:** `validate_startup_security()` rejects placeholder or short (`<32` char) `SECRET_KEY` values on startup (`ENVIRONMENT=production` also hides `/docs`, `/redoc`, `/openapi.json`, and internal error traces). Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and `X-Frame-Options: DENY`. Compose requires credentials from `.env` with no default passwords.
-- **Dependency audit:** Run `pip-audit` periodically against `.venv` before deploying (CI workflows are not yet configured).
+- **Dependency audit:** Run `pip-audit` periodically against `.venv` before deploying.
 
 ## Observability and logging
 
@@ -259,17 +254,13 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 
 ## Known limitations
 
-- `Dockerfile` defines a single API container image; the active development and GPU workflow runs FastAPI, the background worker (`python -m src.research_intelligence_system.worker`), and Streamlit locally in `.venv` against containerized backing services.
+- The active development and GPU workflow runs FastAPI, the background worker (`python -m src.research_intelligence_system.worker`), and Streamlit locally in `.venv` against containerized backing services in `docker-compose.yml`.
 - Note: the durable worker uses native `redis.asyncio` + PostgreSQL directly (preserving `worker.ingest_paper` / `worker.run_analysis` entrypoints) rather than adding `arq`, because `arq 0.28.0` pins `redis<6` while the environment uses `redis 8.x`.
 - Process-local caches (BM25, vector-search, reranker, QA-answer cache) remain per API process.
-- There is no GitHub Actions CI workflow configured yet beyond `.github/workflows/.gitkeep`.
 
-## Documentation and research utilities
+## Documentation
 
 - [System-Architecture.md](System-Architecture.md) is the complete implementation architecture, including the data model and operational behavior.
-- `go-through.js` creates a standalone Word document narrative. It includes historical claims and design descriptions; source code and this documentation take precedence where they differ.
-- `src/research_intelligence_system/scripts/corpus_collector.py` supports corpus retrieval, and `chronological_ingestion.py` supports ordered multi-paper experiments and graph-evolution reporting.
-- `research/experiments.ipynb` and `research/ablation_study.ipynb` are exploratory notebooks.
 
 ## License
 

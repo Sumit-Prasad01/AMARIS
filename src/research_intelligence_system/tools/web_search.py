@@ -6,32 +6,38 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 from langchain_community.tools.tavily_search import TavilySearchResults
 
-from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import (
-    CACHE_TTL, CB_FAIL_LIMIT, CB_RESET_TIMEOUT, MIN_RESULT_CHARS, TAVILY_MAX_RESULTS
+    CACHE_TTL,
+    CB_FAIL_LIMIT,
+    CB_RESET_TIMEOUT,
+    MIN_RESULT_CHARS,
+    TAVILY_MAX_RESULTS,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.prompt_guard import sanitize_untrusted_text
 
 logger = get_logger(__name__)
 
-_POOL       = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tavily")
-_cache:     Dict[str, tuple] = {}
+_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tavily")
+_MAX_CACHE_SIZE = 256
+_cache: Dict[str, tuple] = {}
 _cache_lock = threading.Lock()
+_QUERY_CLEAN_RE = re.compile(r"[^\w\s\-]")
+_MULTI_WS_RE = re.compile(r"\s+")
 
 
 # ── Circuit breaker ───────────────────────────────────────────────────────────
 class _CircuitBreaker:
     def __init__(self, limit: int, reset: float):
-        self._limit   = limit
-        self._reset   = reset
-        self._fails   = 0
+        self._limit = limit
+        self._reset = reset
+        self._fails = 0
         self._opened_at: Optional[float] = None
-        self._lock    = threading.Lock()
+        self._lock = threading.Lock()
 
     def is_open(self) -> bool:
         with self._lock:
@@ -66,16 +72,14 @@ class _TavilyTool:
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
-                    cls._instance = TavilySearchResults(
-                        max_results=TAVILY_MAX_RESULTS
-                    )
+                    cls._instance = TavilySearchResults(max_results=TAVILY_MAX_RESULTS)
         return cls._instance
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _optimize(query: str) -> str:
-    query = re.sub(r"[^\w\s\-]", " ", query.strip())
-    return re.sub(r"\s+", " ", query) + " research paper"
+    query = _QUERY_CLEAN_RE.sub(" ", query.strip())
+    return _MULTI_WS_RE.sub(" ", query) + " research paper"
 
 
 def _clean(results) -> str:
@@ -88,7 +92,7 @@ def _clean(results) -> str:
         for r in results
         if isinstance(r, dict) and len(r.get("content", "").strip()) >= MIN_RESULT_CHARS
     ]
-    return "\n\n".join(texts[: TAVILY_MAX_RESULTS])
+    return "\n\n".join(texts[:TAVILY_MAX_RESULTS])
 
 
 def _cache_key(query: str) -> str:
@@ -101,20 +105,28 @@ def run_web_search(query: str) -> str:
         logger.warning("[WEB SEARCH] circuit open — skipping")
         return ""
 
+    now = time.time()
     key = _cache_key(query)
     with _cache_lock:
         entry = _cache.get(key)
-        if entry and time.time() - entry[1] < CACHE_TTL:
+        if entry and now - entry[1] < CACHE_TTL:
             logger.info("[WEB SEARCH] cache hit")
             return entry[0]
 
     try:
         logger.info(f"[WEB SEARCH] query={query!r}")
         results = _TavilyTool.get().invoke({"query": _optimize(query)})
-        text    = _clean(results) if results else ""
+        text = _clean(results) if results else ""
         _cb.record_success()
         with _cache_lock:
-            _cache[key] = (text, time.time())
+            if len(_cache) >= _MAX_CACHE_SIZE:
+                expired = [k for k, (_, ts) in _cache.items() if now - ts >= CACHE_TTL]
+                for k in expired:
+                    del _cache[k]
+                if len(_cache) >= _MAX_CACHE_SIZE:
+                    oldest = min(_cache, key=lambda k: _cache[k][1])
+                    del _cache[oldest]
+            _cache[key] = (text, now)
         return text
     except Exception as e:
         _cb.record_failure()
@@ -127,11 +139,6 @@ async def async_web_search(query: str) -> str:
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_POOL, run_web_search, query)
 
-
-# ── Cache management ──────────────────────────────────────────────────────────
-def clear_search_cache() -> None:
-    with _cache_lock:
-        _cache.clear()
 
 def sync_web_search(query: str) -> str:
     """Sync wrapper for use in non-async contexts (comparison_agent)."""

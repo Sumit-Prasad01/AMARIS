@@ -3,8 +3,10 @@ neo4j_service.py — Neo4j driver wrapper
 Handles: connect, create nodes/edges, query subgraph, detect missing edges
 Thread-safe singleton connection
 """
+
 from __future__ import annotations
 
+import asyncio
 import re
 import threading
 from typing import Any, Dict, List, Optional
@@ -77,7 +79,7 @@ class Neo4jService:
         self.driver = _Neo4jDriver.get()
 
     def close(self):
-        pass   # driver is singleton — don't close
+        pass  # driver is singleton — don't close
 
     def _run(self, query: str, **params) -> List[Dict]:
         """Execute a Cypher query and return results as list of dicts."""
@@ -92,23 +94,6 @@ class Neo4jService:
             logger.error(f"[NEO4J] query failed: {e}")
             raise
 
-    # ── Constraints + indexes ─────────────────────────────────────────────────
-    def create_constraints(self):
-        """Create uniqueness constraints — run once on startup."""
-        constraints = [
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (p:Paper)   REQUIRE (p.paper_id) IS UNIQUE",
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (m:Model)   REQUIRE (m.name, m.chat_id) IS NODE KEY",
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (d:Dataset) REQUIRE (d.name, d.chat_id) IS NODE KEY",
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (t:Task)    REQUIRE (t.name, t.chat_id) IS NODE KEY",
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (me:Metric) REQUIRE (me.name, me.chat_id) IS NODE KEY",
-            "CREATE CONSTRAINT IF NOT EXISTS FOR (me:Method) REQUIRE (me.name, me.chat_id) IS NODE KEY",
-        ]
-        for c in constraints:
-            try:
-                self._run(c)
-            except Exception as e:
-                logger.debug(f"[NEO4J] constraint setup skipped: {e}")
-
     # ── Node creation ─────────────────────────────────────────────────────────
     def create_paper_node(self, chat_id: str, paper_id: str, filename: str) -> None:
         self._run(
@@ -117,19 +102,19 @@ class Neo4jService:
             SET p.chat_id  = $chat_id,
                 p.filename = $filename
             """,
-            paper_id=paper_id, chat_id=chat_id, filename=filename,
+            paper_id=paper_id,
+            chat_id=chat_id,
+            filename=filename,
         )
 
-    def create_entity_nodes(
-        self, chat_id: str, paper_id: str, entities: Dict[str, Any]
-    ) -> None:
+    def create_entity_nodes(self, chat_id: str, paper_id: str, entities: Dict[str, Any]) -> None:
         """Create nodes for all entity types in one transaction."""
         type_map = {
-            "models":   "Model",
+            "models": "Model",
             "datasets": "Dataset",
-            "tasks":    "Task",
-            "metrics":  "Metric",
-            "methods":  "Method",
+            "tasks": "Task",
+            "metrics": "Metric",
+            "methods": "Method",
         }
         with self.driver.session() as session:
             with session.begin_transaction() as tx:
@@ -142,58 +127,27 @@ class Neo4jService:
                             MERGE (n:{label} {{name: $name, chat_id: $chat_id}})
                             SET n.paper_id = $paper_id
                             """,
-                            name=str(name), chat_id=chat_id, paper_id=paper_id,
+                            name=str(name),
+                            chat_id=chat_id,
+                            paper_id=paper_id,
                         )
                 tx.commit()
         logger.debug(f"[NEO4J] entity nodes created for paper_id={paper_id}")
 
     # ── Edge creation ─────────────────────────────────────────────────────────
-    def create_triple(
-        self,
-        chat_id:    str,
-        paper_id:   str,
-        subject:    str,
-        relation:   str,
-        obj:        str,
-        confidence: float = 1.0,
-    ) -> None:
-        """
-        Create a triple as an edge in Neo4j.
-        Uses MERGE to avoid duplicates.
-        Node labels are inferred from entity type.
-        """
-        # sanitize relation — must match strict Cypher identifier allowlist
-        relation = sanitize_cypher_relation(relation)
-
-        query = f"""
-            MERGE (s {{name: $subject, chat_id: $chat_id}})
-            MERGE (o {{name: $obj,     chat_id: $chat_id}})
-            MERGE (s)-[r:{relation}]->(o)
-            SET r.confidence = $confidence,
-                r.paper_id   = $paper_id
-        """
-        try:
-            self._run(
-                query,
-                subject=subject, obj=obj, chat_id=chat_id,
-                confidence=confidence, paper_id=paper_id,
-            )
-        except Exception as e:
-            logger.warning(f"[NEO4J] triple failed ({subject}→{relation}→{obj}): {e}")
-
     def create_triples_batch(
         self,
-        chat_id:  str,
+        chat_id: str,
         paper_id: str,
-        triples:  List[Dict],
+        triples: List[Dict],
     ) -> None:
         """Batch create triples in one transaction."""
         with self.driver.session() as session:
             with session.begin_transaction() as tx:
                 for t in triples:
-                    subject    = str(t.get("subject", "")).strip()
-                    relation   = sanitize_cypher_relation(str(t.get("relation", "RELATED_TO")))
-                    obj        = str(t.get("object",  "")).strip()
+                    subject = str(t.get("subject", "")).strip()
+                    relation = sanitize_cypher_relation(str(t.get("relation", "RELATED_TO")))
+                    obj = str(t.get("object", "")).strip()
                     confidence = float(t.get("confidence", 1.0))
 
                     if not subject or not obj:
@@ -208,8 +162,11 @@ class Neo4jService:
                             SET r.confidence = $confidence,
                                 r.paper_id   = $paper_id
                             """,
-                            subject=subject, obj=obj, chat_id=chat_id,
-                            confidence=confidence, paper_id=paper_id,
+                            subject=subject,
+                            obj=obj,
+                            chat_id=chat_id,
+                            confidence=confidence,
+                            paper_id=paper_id,
                         )
                     except Exception as e:
                         logger.warning(f"[NEO4J] batch triple failed: {e}")
@@ -238,7 +195,8 @@ class Neo4jService:
                 r[-1].confidence AS confidence
             LIMIT 50
             """,
-            chat_id=chat_id, entities=entities,
+            chat_id=chat_id,
+            entities=entities,
         )
         return result
 
@@ -272,7 +230,7 @@ class Neo4jService:
     def get_edges_by_type(self, chat_id: str, relation: str) -> List[Dict]:
         try:
             safe_rel = sanitize_cypher_relation(relation)
-            results  = self._run(
+            results = self._run(
                 f"""
                 MATCH (s {{chat_id: $chat_id}})-[r:{safe_rel}]->(o {{chat_id: $chat_id}})
                 RETURN s.name AS model, o.name AS dataset, o.name AS task
@@ -282,23 +240,6 @@ class Neo4jService:
             return results
         except Exception as e:
             logger.warning(f"[NEO4J] get_edges_by_type failed ({relation}): {e}")
-            return []
-
-    # ── Query: similar papers ─────────────────────────────────────────────────
-    def get_related_entities(self, chat_id: str, entity_name: str) -> List[str]:
-        """Find entities related to a given entity in the graph."""
-        try:
-            results = self._run(
-                """
-                MATCH (n {name: $name, chat_id: $chat_id})-[r]-(m {chat_id: $chat_id})
-                RETURN m.name AS name
-                LIMIT 20
-                """,
-                name=entity_name, chat_id=chat_id,
-            )
-            return [r["name"] for r in results if r.get("name")]
-        except Exception as e:
-            logger.warning(f"[NEO4J] get_related_entities failed ({entity_name}): {e}")
             return []
 
     # ── Delete ────────────────────────────────────────────────────────────────
@@ -349,13 +290,7 @@ class Neo4jService:
             return False
 
 
-# ── Module-level convenience ──────────────────────────────────────────────────
-def get_neo4j() -> Neo4jService:
-    return Neo4jService()
-
-
 async def check_neo4j_health(timeout_s: float = 2.0) -> bool:
-    import asyncio
     try:
         loop = asyncio.get_running_loop()
         return await asyncio.wait_for(

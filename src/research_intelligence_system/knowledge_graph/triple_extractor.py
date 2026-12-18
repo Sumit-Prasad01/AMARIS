@@ -2,6 +2,7 @@
 triple_extractor.py — LangGraph-based knowledge triple extraction agent
 Extracts (subject, relation, object) triples from paper text.
 """
+
 from __future__ import annotations
 
 import json
@@ -18,35 +19,28 @@ from src.research_intelligence_system.utils.observability import (
     run_in_context,
 )
 from src.research_intelligence_system.utils.prompt_guard import wrap_untrusted_content
+from src.research_intelligence_system.utils.text_utils import (
+    strip_control_chars,
+    strip_latex_subscript,
+)
 
 logger = get_logger(__name__)
 
 
 # ── State ─────────────────────────────────────────────────────────────────────
 class TripleState(TypedDict):
-    paper_id:    str
-    llm_id:      str
-    sections:    Dict[str, str]
-    entities:    Dict[str, Any]
-    triples:     List[Dict[str, str]]
+    paper_id: str
+    llm_id: str
+    sections: Dict[str, str]
+    entities: Dict[str, Any]
+    triples: List[Dict[str, str]]
     retry_count: int
-    error:       str
+    error: str
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
 def _get_llm(llm_id: str) -> ChatGroq:
     return ChatGroq(model="openai/gpt-oss-120b", temperature=0, max_tokens=4000)
-
-
-# ── LaTeX subscript artifact cleaner ─────────────────────────────────────────
-# When PDFs contain LaTeX like "TurboQuant_{prod}", PDF parsers strip the braces
-# and subscript marker, leaving "TurboQuantprod". This contaminates the entity
-# list passed to the triple extraction prompt — the LLM sees "TurboQuantprod"
-# instead of "TurboQuant" and can't match it to entities in the paper text.
-_MATH_SUBSCRIPTS: frozenset = frozenset({
-    'prod', 'mse', 'mae', 'min', 'max', 'opt', 'est', 'ref',
-    'val', 'err', 'acc', 'lat', 'mem', 'out', 'init',
-})
 
 
 def _clean_entity_name(name: str) -> str:
@@ -61,15 +55,7 @@ def _clean_entity_name(name: str) -> str:
       "ViTBase"        → "ViTBase"    ('Base' not in math subscript set)
       "BERT"           → "BERT"       (unchanged)
     """
-    if not name or not name[0].isupper():
-        return name
-
-    for suffix in sorted(_MATH_SUBSCRIPTS, key=len, reverse=True):
-        if (name.lower().endswith(suffix)
-                and len(name) > len(suffix) + 1):
-            return name[:-len(suffix)]
-
-    return name
+    return strip_latex_subscript(name)
 
 
 def _clean_entity_list(entities: List[str]) -> List[str]:
@@ -87,14 +73,37 @@ def _clean_entity_list(entities: List[str]) -> List[str]:
 
 # ── Text cleaning ─────────────────────────────────────────────────────────────
 _MATH_NOISE = re.compile(
-    r'(\\[a-zA-Z]+\{[^}]*\}|'       # LaTeX: \frac{}, \sum{}
-    r'\$[^$]*\$|'                    # inline math: $...$
-    r'\\\([^)]*\\\)|'                # \( ... \)
-    r'(?:\d+\s*[\+\-\*/]\s*){3,}|'  # repeated arithmetic
-    r'(?<!\w)(\d+\s*){6,}(?!\w)|'   # long number sequences
-    r'[\+\-\*/=<>]{3,}|'            # symbol runs
-    r'exp\s*\([^)]*\)\s*[\.\,]?)',   # exp(...) patterns
+    r"(\\[a-zA-Z]+\{[^}]*\}|"  # LaTeX: \frac{}, \sum{}
+    r"\$[^$]*\$|"  # inline math: $...$
+    r"\\\([^)]*\\\)|"  # \( ... \)
+    r"(?:\d+\s*[\+\-\*/]\s*){3,}|"  # repeated arithmetic
+    r"(?<!\w)(\d+\s*){6,}(?!\w)|"  # long number sequences
+    r"[\+\-\*/=<>]{3,}|"  # symbol runs
+    r"exp\s*\([^)]*\)\s*[\.\,]?)",  # exp(...) patterns
     re.DOTALL,
+)
+_DOTS_RUN_RE = re.compile(r"(\.\s*){3,}")
+_MULTI_WS_RE = re.compile(r"\s{2,}")
+_MULTI_NL_RE = re.compile(r"\n{2,}")
+_TOKEN_SPLIT_RE = re.compile(r"[\s|,;:\-]+")
+_IS_PURE_FORMULA = re.compile(r"^[\d\s\+\-\*/=<>\.\\{}()\[\]|,;:]+$")
+_DIGIT_SPACE_DOT_RE = re.compile(r"[\d\s\.]")
+_VALID_RELATIONS = frozenset(
+    {
+        "TRAINED_ON",
+        "EVALUATED_ON",
+        "ACHIEVES",
+        "USES",
+        "IMPROVES_OVER",
+        "PROPOSED_BY",
+        "APPLIED_TO",
+        "COMPARED_WITH",
+        "BASED_ON",
+        "REPLACES",
+        "OUTPERFORMS",
+        "BOUNDED_BY",
+        "EXTENDS",
+    }
 )
 
 
@@ -105,24 +114,23 @@ def _clean_text_for_triples(text: str) -> str:
     they contain at least 2 word-like tokens (Transformer, big).
     Pure symbol/number lines like "= = = =" are stripped.
     """
-    text = _MATH_NOISE.sub(' ', text)
-    text = re.sub(r'(\.\s*){3,}', ' ', text)
-    text = re.sub(r'\s{2,}', ' ', text)
-    text = re.sub(r'\n{2,}', '\n', text)
+    text = _MATH_NOISE.sub(" ", text)
+    text = _DOTS_RUN_RE.sub(" ", text)
+    text = _MULTI_WS_RE.sub(" ", text)
+    text = _MULTI_NL_RE.sub("\n", text)
 
     lines = []
-    for line in text.split('\n'):
+    for line in text.split("\n"):
         stripped = line.strip()
         if not stripped:
             continue
-        word_like = [w for w in re.split(r'[\s|,;:\-]+', stripped)
-                     if sum(c.isalpha() for c in w) >= 2]
+        word_like = [w for w in _TOKEN_SPLIT_RE.split(stripped) if sum(c.isalpha() for c in w) >= 2]
         if len(word_like) >= 2:
             lines.append(stripped)
         elif len(stripped) < 100 and any(c.isalpha() for c in stripped):
             lines.append(stripped)
 
-    return '\n'.join(lines).strip()
+    return "\n".join(lines).strip()
 
 
 # ── Prompt ────────────────────────────────────────────────────────────────────
@@ -211,32 +219,37 @@ OUTPUT — JSON ARRAY ONLY
 
 # ── Nodes ─────────────────────────────────────────────────────────────────────
 def _extract_triples_node(state: TripleState) -> TripleState:
-    logger.info(f"[TRIPLES] paper_id={state['paper_id']} attempt={state['retry_count']+1}")
+    logger.info(f"[TRIPLES] paper_id={state['paper_id']} attempt={state['retry_count'] + 1}")
 
     sections = state["sections"]
     entities = state.get("entities", {})
 
     # Clean LaTeX subscript artifacts from entity names before building the prompt.
     # "TurboQuantprod" → "TurboQuant" so the LLM can match entities in the paper text.
-    clean_models   = _clean_entity_list(entities.get("models",   [])[:12])
+    clean_models = _clean_entity_list(entities.get("models", [])[:12])
     clean_datasets = _clean_entity_list(entities.get("datasets", [])[:12])
-    clean_metrics  = _clean_entity_list(entities.get("metrics",  [])[:12])
-    clean_methods  = _clean_entity_list(entities.get("methods",  [])[:12])
+    clean_metrics = _clean_entity_list(entities.get("metrics", [])[:12])
+    clean_methods = _clean_entity_list(entities.get("methods", [])[:12])
 
-    if any(len(orig) != len(clean) for orig, clean in [
-        (entities.get("models", [])[:12],   clean_models),
-        (entities.get("datasets", [])[:12], clean_datasets),
-    ]):
+    if any(
+        len(orig) != len(clean)
+        for orig, clean in [
+            (entities.get("models", [])[:12], clean_models),
+            (entities.get("datasets", [])[:12], clean_datasets),
+        ]
+    ):
         logger.info("[TRIPLES] entity names cleaned (LaTeX subscript artifacts removed)")
 
     # Section allocation: results first (scores live here)
-    raw_text = " ".join([
-        sections.get("results",      "")[:3500],
-        sections.get("methodology",  "")[:1500],
-        sections.get("abstract",     "")[:1000],
-        sections.get("conclusion",   "")[:800],
-        sections.get("introduction", "")[:700],
-    ]).strip()
+    raw_text = " ".join(
+        [
+            sections.get("results", "")[:3500],
+            sections.get("methodology", "")[:1500],
+            sections.get("abstract", "")[:1000],
+            sections.get("conclusion", "")[:800],
+            sections.get("introduction", "")[:700],
+        ]
+    ).strip()
 
     text = _clean_text_for_triples(raw_text)[:5000]
 
@@ -247,76 +260,69 @@ def _extract_triples_node(state: TripleState) -> TripleState:
     logger.info(f"[TRIPLES] input text: {len(text)} chars after cleaning")
 
     prompt = _TRIPLE_PROMPT.format(
-        models   = ", ".join(clean_models)   or "none identified",
-        datasets = ", ".join(clean_datasets) or "none identified",
-        metrics  = ", ".join(clean_metrics)  or "none identified",
-        methods  = ", ".join(clean_methods)  or "none identified",
-        text     = wrap_untrusted_content("untrusted_paper_text", text, source="triple_extractor"),
+        models=", ".join(clean_models) or "none identified",
+        datasets=", ".join(clean_datasets) or "none identified",
+        metrics=", ".join(clean_metrics) or "none identified",
+        methods=", ".join(clean_methods) or "none identified",
+        text=wrap_untrusted_content("untrusted_paper_text", text, source="triple_extractor"),
     )
 
     try:
-        llm      = _get_llm(state["llm_id"])
+        llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
         record_llm_usage(state["llm_id"], response)
-        raw      = response.content.strip()
+        raw = response.content.strip()
         logger.info(f"[TRIPLES DEBUG] raw={raw[:300]}")
 
         if not raw:
-            logger.warning(f"[TRIPLES] empty response attempt {state['retry_count']+1}")
-            return {**state, "error": "empty response from LLM",
-                    "retry_count": state["retry_count"] + 1}
+            logger.warning(f"[TRIPLES] empty response attempt {state['retry_count'] + 1}")
+            return {
+                **state,
+                "error": "empty response from LLM",
+                "retry_count": state["retry_count"] + 1,
+            }
 
-        start = raw.find('[')
+        start = raw.find("[")
         if start == -1:
             raise ValueError("No JSON array found in response")
 
-        end = raw.rfind(']')
+        end = raw.rfind("]")
 
         if end == -1 or end <= start:
             logger.warning("[TRIPLES] response truncated — attempting partial recovery")
-            last_obj_end = raw.rfind('}')
+            last_obj_end = raw.rfind("}")
             if last_obj_end > start:
-                partial = raw[start:last_obj_end + 1] + ']'
+                partial = raw[start : last_obj_end + 1] + "]"
                 try:
-                    partial  = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', ' ', partial)
-                    triples  = json.loads(partial)
+                    partial = strip_control_chars(partial)
+                    triples = json.loads(partial)
                     logger.info(f"[TRIPLES] partial recovery: {len(triples)} triples")
                     return {**state, "triples": triples, "error": ""}
                 except Exception as rec_err:
                     logger.debug(f"[TRIPLES] partial recovery failed: {rec_err}")
             raise ValueError("Response truncated and partial recovery failed")
 
-        cleaned = raw[start:end + 1]
-        cleaned = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', ' ', cleaned)
+        cleaned = strip_control_chars(raw[start : end + 1])
         triples = json.loads(cleaned)
         logger.info(f"[TRIPLES] extracted {len(triples)} triples")
         return {**state, "triples": triples, "error": ""}
 
     except Exception as e:
-        logger.warning(f"[TRIPLES] extraction failed attempt {state['retry_count']+1}: {e}")
+        logger.warning(f"[TRIPLES] extraction failed attempt {state['retry_count'] + 1}: {e}")
         return {**state, "error": str(e), "retry_count": state["retry_count"] + 1}
 
 
 def _validate_triples_node(state: TripleState) -> TripleState:
     triples = state.get("triples", [])
-    valid   = []
-
-    _is_pure_formula = re.compile(r'^[\d\s\+\-\*/=<>\.\\{}()\[\]|,;:]+$')
-
-    valid_relations = {
-        "TRAINED_ON", "EVALUATED_ON", "ACHIEVES", "USES",
-        "IMPROVES_OVER", "PROPOSED_BY", "APPLIED_TO",
-        "COMPARED_WITH", "BASED_ON", "REPLACES",
-        "OUTPERFORMS", "BOUNDED_BY", "EXTENDS",
-    }
+    valid = []
 
     for t in triples:
         if not isinstance(t, dict):
             continue
 
-        subject  = str(t.get("subject",  "")).strip()
+        subject = str(t.get("subject", "")).strip()
         relation = str(t.get("relation", "")).strip().upper()
-        obj      = str(t.get("object",   "")).strip()
+        obj = str(t.get("object", "")).strip()
 
         if not subject or not relation or not obj:
             continue
@@ -324,23 +330,25 @@ def _validate_triples_node(state: TripleState) -> TripleState:
             continue
         if subject.lower() == obj.lower():
             continue
-        if _is_pure_formula.match(subject) or _is_pure_formula.match(obj):
+        if _IS_PURE_FORMULA.match(subject) or _IS_PURE_FORMULA.match(obj):
             continue
-        if re.sub(r'[\d\s\.]', '', subject) == '' or re.sub(r'[\d\s\.]', '', obj) == '':
+        if _DIGIT_SPACE_DOT_RE.sub("", subject) == "" or _DIGIT_SPACE_DOT_RE.sub("", obj) == "":
             continue
-        if relation not in valid_relations:
+        if relation not in _VALID_RELATIONS:
             continue
 
         confidence = max(0.0, min(1.0, float(t.get("confidence", 0.8))))
 
-        valid.append({
-            "subject":    subject,
-            "relation":   relation,
-            "object":     obj,
-            "confidence": confidence,
-        })
+        valid.append(
+            {
+                "subject": subject,
+                "relation": relation,
+                "object": obj,
+                "confidence": confidence,
+            }
+        )
 
-    seen   = set()
+    seen = set()
     unique = []
     for t in valid:
         key = (t["subject"].lower(), t["relation"], t["object"].lower())
@@ -368,13 +376,17 @@ def _should_retry(state: TripleState) -> str:
 
 def _build_graph() -> Any:
     graph = StateGraph(TripleState)
-    graph.add_node("extract",  _extract_triples_node)
+    graph.add_node("extract", _extract_triples_node)
     graph.add_node("validate", _validate_triples_node)
     graph.set_entry_point("extract")
-    graph.add_conditional_edges("extract", _should_retry, {
-        "extract":  "extract",
-        "validate": "validate",
-    })
+    graph.add_conditional_edges(
+        "extract",
+        _should_retry,
+        {
+            "extract": "extract",
+            "validate": "validate",
+        },
+    )
     graph.add_edge("validate", END)
     return graph.compile()
 
@@ -384,7 +396,6 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class TripleExtractor:
-
     def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
         self.llm_id = llm_id
 
@@ -392,15 +403,15 @@ class TripleExtractor:
         await wait_for_groq("openai/gpt-oss-120b", "triples")
 
         initial_state: TripleState = {
-            "paper_id":    paper_id,
-            "llm_id":      "openai/gpt-oss-120b",
-            "sections":    sections,
-            "entities":    entities,
-            "triples":     [],
+            "paper_id": paper_id,
+            "llm_id": "openai/gpt-oss-120b",
+            "sections": sections,
+            "entities": entities,
+            "triples": [],
             "retry_count": 0,
-            "error":       "",
+            "error": "",
         }
-        result  = await run_in_context(None, lambda: _graph.invoke(initial_state))
+        result = await run_in_context(None, lambda: _graph.invoke(initial_state))
         triples = result.get("triples", [])
         if not triples:
             logger.warning(f"[TRIPLES] no triples extracted for paper_id={paper_id}")

@@ -10,6 +10,7 @@ Supports:
 Score: 0.0 = fully grounded
        1.0 = fully hallucinated
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,8 +18,10 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
+from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
+from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -26,15 +29,16 @@ logger = get_logger(__name__)
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hallucination")
 
 # ── Thresholds ────────────────────────────────────────────────────────────────
-_SUPPORT_THRESHOLD = 0.0    # cross-encoder score above this = supported
-_TRIPLE_THRESHOLD  = -2.0   # lower threshold — triples are short, harder to match
-_MIN_SENTENCE_LEN  = 20
-_MAX_SENTENCES     = 15
-_MAX_CHUNKS        = 10
+_SUPPORT_THRESHOLD = 0.0  # cross-encoder score above this = supported
+_TRIPLE_THRESHOLD = -2.0  # lower threshold — triples are short, harder to match
+_MIN_SENTENCE_LEN = 20
+_MAX_SENTENCES = 15
+_MAX_CHUNKS = 10
 
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 # ── Singleton cross-encoder ───────────────────────────────────────────────────
-_model      = None
+_model = None
 _model_lock = threading.Lock()
 
 
@@ -42,24 +46,18 @@ def _get_model():
     """
     Load BGE cross-encoder once per process and reuse forever.
 
-    The double-check locking pattern ensures thread safety:
-    only one thread can create the model even under concurrent access.
-
-    local_files_only is intentionally NOT set — sentence_transformers will
-    use its disk cache (typically ~/.cache/huggingface/) on subsequent runs.
-    The first run downloads the model (~500MB); all subsequent runs load
-    from disk instantly. The HuggingFace API metadata ping happens only
-    during the first CrossEncoder() construction call per process.
+    Uses local Hugging Face cache first and falls back to Hub download on first run.
     """
     global _model
     if _model is None:
         with _model_lock:
-            if _model is None:   # second check under lock
+            if _model is None:
                 try:
                     import torch
                     from sentence_transformers import CrossEncoder
+
                     device = "cuda" if torch.cuda.is_available() else "cpu"
-                    _model = CrossEncoder("BAAI/bge-reranker-base", device=device)
+                    _model = load_with_local_fallback(CrossEncoder, MODEL_NAME, device=device)
                     logger.info(f"[HALLUCINATION] cross-encoder loaded on {device}")
                 except Exception as e:
                     logger.warning(f"[HALLUCINATION] cross-encoder load failed: {e}")
@@ -67,126 +65,145 @@ def _get_model():
     return _model
 
 
-# ── Pre-warm: load model at module import time ────────────────────────────────
-# This ensures the model is ready before the first paper analysis request,
-# eliminating the 4s cold-load penalty that previously occurred mid-pipeline.
-# The import of this module happens at server startup, so the 4s cost is
-# paid once at boot — not once per paper.
 def _prewarm() -> None:
     """Trigger model load in a background thread at import time unless disabled."""
     if os.getenv("AMARIS_DISABLE_PREWARM", "").lower() in ("1", "true", "yes"):
         return
 
-    def _load():
-        _get_model()
-
-    t = threading.Thread(target=_load, daemon=True, name="cross-encoder-prewarm")
+    t = threading.Thread(target=_get_model, daemon=True, name="cross-encoder-prewarm")
     t.start()
 
 
 _prewarm()
 
-
-# Public alias for critic_agent and other callers
+# Public alias for critic_agent, reranker, and other callers
 get_cross_encoder = _get_model
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 def _split_sentences(text: str) -> List[str]:
-    sentences = re.split(r'(?<=[.!?])\s+', text.strip())
-    return [
-        s.strip() for s in sentences
-        if len(s.strip()) >= _MIN_SENTENCE_LEN
-    ][:_MAX_SENTENCES]
+    sentences = _SENTENCE_SPLIT_RE.split(text.strip())
+    return [s.strip() for s in sentences if len(s.strip()) >= _MIN_SENTENCE_LEN][:_MAX_SENTENCES]
 
 
-def _score_text_against_chunks(
-    text:      str,
-    chunks:    List[str],
-    model,
-    threshold: float = _SUPPORT_THRESHOLD,
-) -> Tuple[float, str]:
-    """
-    Score a single text string against source chunks.
-    Returns (best_score, best_supporting_chunk).
-    Higher score = better supported by source.
-    """
-    if not chunks or not text.strip():
-        return 0.0, ""
-
-    pairs  = [(text[:512], chunk[:512]) for chunk in chunks[:_MAX_CHUNKS]]
-    scores = model.predict(pairs)
-
-    best_idx   = int(scores.argmax())
-    best_score = float(scores[best_idx])
-    best_chunk = chunks[best_idx][:200]
-
-    return best_score, best_chunk
+def _predict_batched(model: Any, pairs: List[Tuple[str, str]]) -> List[float]:
+    """Run cross-encoder predictions in bounded batches."""
+    scores: List[float] = []
+    for i in range(0, len(pairs), BATCH_SIZE):
+        batch_scores = model.predict(pairs[i : i + BATCH_SIZE])
+        scores.extend(float(s) for s in batch_scores)
+    return scores
 
 
-def _empty_result() -> Dict:
+def _score_texts_against_chunks(
+    texts: List[str],
+    chunks: List[str],
+    model: Any,
+    max_chunks: int = _MAX_CHUNKS,
+) -> List[Tuple[float, str]]:
+    """Batch-score multiple queries against source chunks, returning (best_score, best_chunk) per text."""
+    capped_chunks = [c[:512] for c in chunks[:max_chunks]]
+    if not capped_chunks or not texts:
+        return [(0.0, "") for _ in texts]
+
+    all_pairs: List[Tuple[str, str]] = []
+    item_indices: List[Optional[Tuple[int, int]]] = []
+    for text in texts:
+        cleaned = text.strip()
+        if not cleaned:
+            item_indices.append(None)
+            continue
+        start = len(all_pairs)
+        snippet = cleaned[:512]
+        for chunk in capped_chunks:
+            all_pairs.append((snippet, chunk))
+        item_indices.append((start, len(all_pairs)))
+
+    if not all_pairs:
+        return [(0.0, "") for _ in texts]
+
+    all_scores = _predict_batched(model, all_pairs)
+    results: List[Tuple[float, str]] = []
+    for span in item_indices:
+        if span is None:
+            results.append((0.0, ""))
+            continue
+        start, end = span
+        sub_scores = all_scores[start:end]
+        best_idx = max(range(len(sub_scores)), key=lambda idx: sub_scores[idx])
+        results.append((sub_scores[best_idx], chunks[best_idx][:200]))
+    return results
+
+
+def _empty_result() -> Dict[str, Any]:
     return {
-        "hallucination_score":    0.0,
-        "faithfulness_score":     1.0,
-        "total_sentences":        0,
-        "supported_count":        0,
-        "hallucinated_count":     0,
+        "hallucination_score": 0.0,
+        "faithfulness_score": 1.0,
+        "total_sentences": 0,
+        "supported_count": 0,
+        "hallucinated_count": 0,
         "hallucinated_sentences": [],
-        "sentence_details":       [],
+        "sentence_details": [],
     }
 
 
-def _empty_triple_result() -> Dict:
+def _passthru_triples(triples: List[Dict]) -> Dict[str, Any]:
+    passthru = [
+        {
+            **t,
+            "faithfulness_score": t.get("faithfulness_score"),
+            "is_supported": True,
+            "rejected_reason": None,
+        }
+        for t in triples
+    ]
     return {
-        "filtered_triples":  [],
-        "removed_count":     0,
-        "kept_count":        0,
+        "filtered_triples": passthru,
+        "rejected_triples": [],
+        "all_triples": passthru,
+        "removed_count": 0,
+        "kept_count": len(passthru),
         "faithfulness_rate": 1.0,
-    }
-
-
-def _empty_gap_result() -> Dict:
-    return {
-        "scored_gaps":          [],
-        "low_confidence_count": 0,
     }
 
 
 # ── Summary faithfulness ──────────────────────────────────────────────────────
 def _compute_hallucination_sync(
     summary: str,
-    chunks:  List[str],
-) -> Dict:
+    chunks: List[str],
+    max_chunks: int = _MAX_CHUNKS,
+    model: Any = None,
+) -> Dict[str, Any]:
     """Sentence-level faithfulness scoring for summaries."""
-    model = _get_model()
-    if model is None:
+    active_model = model if model is not None else _get_model()
+    if active_model is None:
         return _empty_result()
 
     sentences = _split_sentences(summary)
     if not sentences:
         return _empty_result()
 
+    scored = _score_texts_against_chunks(sentences, chunks, active_model, max_chunks=max_chunks)
     sentence_results = []
-    hallucinated     = []
-    supported        = []
+    hallucinated = []
+    supported = []
 
-    for sentence in sentences:
-        score, best_chunk = _score_text_against_chunks(
-            sentence, chunks, model, _SUPPORT_THRESHOLD
-        )
+    for sentence, (score, best_chunk) in zip(sentences, scored):
         is_supported = score > _SUPPORT_THRESHOLD
-        sentence_results.append({
-            "sentence":      sentence,
-            "support_score": round(float(score), 4),
-            "is_supported":  is_supported,
-            "best_evidence": best_chunk,
-        })
+        sentence_results.append(
+            {
+                "sentence": sentence,
+                "support_score": round(float(score), 4),
+                "is_supported": is_supported,
+                "best_evidence": best_chunk,
+            }
+        )
         if is_supported:
             supported.append(sentence)
         else:
             hallucinated.append(sentence)
 
-    total              = len(sentences)
+    total = len(sentences)
     hallucination_rate = len(hallucinated) / total if total > 0 else 0.0
     faithfulness_score = 1.0 - hallucination_rate
 
@@ -198,79 +215,59 @@ def _compute_hallucination_sync(
     )
 
     return {
-        "hallucination_score":    round(hallucination_rate, 4),
-        "faithfulness_score":     round(faithfulness_score, 4),
-        "total_sentences":        total,
-        "supported_count":        len(supported),
-        "hallucinated_count":     len(hallucinated),
+        "hallucination_score": round(hallucination_rate, 4),
+        "faithfulness_score": round(faithfulness_score, 4),
+        "total_sentences": total,
+        "supported_count": len(supported),
+        "hallucinated_count": len(hallucinated),
         "hallucinated_sentences": hallucinated[:5],
-        "sentence_details":       sentence_results,
+        "sentence_details": sentence_results,
     }
 
 
 # ── Triple faithfulness ───────────────────────────────────────────────────────
 def _filter_triples_sync(
     triples: List[Dict],
-    chunks:  List[str],
-) -> Dict:
+    chunks: List[str],
+) -> Dict[str, Any]:
     """Filter knowledge graph triples by faithfulness score."""
     model = _get_model()
     if model is None or not triples or not chunks:
-        passthru = [
-            {
-                **t,
-                "faithfulness_score": t.get("faithfulness_score"),
-                "is_supported": True,
-                "rejected_reason": None,
-            }
-            for t in triples
-        ]
-        return {
-            "filtered_triples":  passthru,
-            "rejected_triples":  [],
-            "all_triples":       passthru,
-            "removed_count":     0,
-            "kept_count":        len(passthru),
-            "faithfulness_rate": 1.0,
-        }
+        return _passthru_triples(triples)
 
-    kept        = []
-    removed     = []
+    claims = [
+        f"{t.get('subject', '')} {t.get('relation', '').replace('_', ' ').lower()} {t.get('object', '')}"
+        for t in triples
+    ]
+    scored = _score_texts_against_chunks(claims, chunks, model)
+
+    kept = []
+    removed = []
     all_triples = []
 
-    for triple in triples:
-        subject  = triple.get("subject",  "")
-        relation = triple.get("relation", "").replace("_", " ").lower()
-        obj      = triple.get("object",   "")
-        claim    = f"{subject} {relation} {obj}"
-
-        score, _ = _score_text_against_chunks(
-            claim, chunks, model, _TRIPLE_THRESHOLD
-        )
+    for triple, claim, (score, _) in zip(triples, claims, scored):
         rounded = round(float(score), 4)
-
         if score > _TRIPLE_THRESHOLD:
             item = {
                 **triple,
                 "faithfulness_score": rounded,
-                "is_supported":       True,
-                "rejected_reason":    None,
+                "is_supported": True,
+                "rejected_reason": None,
             }
             kept.append(item)
-            all_triples.append(item)
         else:
             reason = f"faithfulness_score {rounded} <= threshold {_TRIPLE_THRESHOLD}"
             item = {
                 **triple,
                 "faithfulness_score": rounded,
-                "is_supported":       False,
-                "rejected_reason":    reason,
+                "is_supported": False,
+                "rejected_reason": reason,
             }
             removed.append(item)
-            all_triples.append(item)
             logger.debug(f"[TRIPLE FILTER] removed '{claim}' score={score:.3f}")
+        all_triples.append(item)
 
-    total             = len(triples)
+    total = len(triples)
     faithfulness_rate = len(kept) / total if total > 0 else 1.0
 
     logger.info(
@@ -280,56 +277,50 @@ def _filter_triples_sync(
     )
 
     return {
-        "filtered_triples":  kept,
-        "rejected_triples":  removed,
-        "all_triples":       all_triples,
-        "removed_count":     len(removed),
-        "kept_count":        len(kept),
+        "filtered_triples": kept,
+        "rejected_triples": removed,
+        "all_triples": all_triples,
+        "removed_count": len(removed),
+        "kept_count": len(kept),
         "faithfulness_rate": round(faithfulness_rate, 4),
     }
 
 
 # ── Gap evidence faithfulness ─────────────────────────────────────────────────
 def _score_gaps_sync(
-    gaps:   List[Dict],
+    gaps: List[Dict],
     chunks: List[str],
-) -> Dict:
+) -> Dict[str, Any]:
     """Score gap supporting_evidence against source chunks."""
     model = _get_model()
     if model is None or not gaps or not chunks:
         return {"scored_gaps": gaps, "low_confidence_count": 0}
 
-    scored_gaps    = []
-    low_confidence = 0
-
-    for gap in gaps:
+    evidences: List[str] = []
+    evidence_gap_indices: List[int] = []
+    for idx, gap in enumerate(gaps):
         evidence = gap.get("supporting_evidence", "")
-
         if not evidence or len(evidence) < 20:
-            gap["evidence_score"]    = 0.5
+            gap["evidence_score"] = 0.5
             gap["evidence_grounded"] = True
-            scored_gaps.append(gap)
-            continue
+        else:
+            evidences.append(evidence)
+            evidence_gap_indices.append(idx)
 
-        score, _ = _score_text_against_chunks(
-            evidence, chunks, model, _SUPPORT_THRESHOLD
-        )
+    low_confidence = 0
+    if evidences:
+        scored = _score_texts_against_chunks(evidences, chunks, model)
+        for gap_idx, (score, _) in zip(evidence_gap_indices, scored):
+            is_grounded = score > _SUPPORT_THRESHOLD
+            if not is_grounded:
+                low_confidence += 1
+            gaps[gap_idx]["evidence_score"] = round(float(score), 4)
+            gaps[gap_idx]["evidence_grounded"] = is_grounded
 
-        is_grounded = score > _SUPPORT_THRESHOLD
-        if not is_grounded:
-            low_confidence += 1
-
-        gap["evidence_score"]    = round(float(score), 4)
-        gap["evidence_grounded"] = is_grounded
-        scored_gaps.append(gap)
-
-    logger.info(
-        f"[GAP FILTER] scored={len(scored_gaps)} "
-        f"low_confidence={low_confidence}"
-    )
+    logger.info(f"[GAP FILTER] scored={len(gaps)} low_confidence={low_confidence}")
 
     return {
-        "scored_gaps":          scored_gaps,
+        "scored_gaps": gaps,
         "low_confidence_count": low_confidence,
     }
 
@@ -337,62 +328,32 @@ def _score_gaps_sync(
 # ── Public async API ──────────────────────────────────────────────────────────
 async def compute_hallucination_score(
     summary: str,
-    chunks:  List[str],
-) -> Dict:
+    chunks: List[str],
+) -> Dict[str, Any]:
     """Async — sentence-level hallucination score for a summary."""
     if not summary or not chunks:
         return _empty_result()
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        _POOL, _compute_hallucination_sync, summary, chunks,
-    )
+    return await loop.run_in_executor(_POOL, _compute_hallucination_sync, summary, chunks)
 
 
 async def filter_triples_by_faithfulness(
     triples: List[Dict],
-    chunks:  List[str],
-) -> Dict:
+    chunks: List[str],
+) -> Dict[str, Any]:
     """Async — filter knowledge graph triples by source faithfulness."""
     if not triples or not chunks:
-        passthru = [
-            {
-                **t,
-                "faithfulness_score": t.get("faithfulness_score"),
-                "is_supported": True,
-                "rejected_reason": None,
-            }
-            for t in triples
-        ]
-        return {
-            "filtered_triples":  passthru,
-            "rejected_triples":  [],
-            "all_triples":       passthru,
-            "removed_count":     0,
-            "kept_count":        len(passthru),
-            "faithfulness_rate": 1.0,
-        }
+        return _passthru_triples(triples)
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        _POOL, _filter_triples_sync, triples, chunks,
-    )
+    return await loop.run_in_executor(_POOL, _filter_triples_sync, triples, chunks)
 
 
 async def score_gap_evidence(
-    gaps:   List[Dict],
+    gaps: List[Dict],
     chunks: List[str],
-) -> Dict:
+) -> Dict[str, Any]:
     """Async — score gap supporting_evidence against source chunks."""
     if not gaps or not chunks:
         return {"scored_gaps": gaps, "low_confidence_count": 0}
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        _POOL, _score_gaps_sync, gaps, chunks,
-    )
-
-
-def hallucination_label(score: float) -> str:
-    """Human-readable label for hallucination score."""
-    if score < 0.1: return "✅ Highly Faithful"
-    if score < 0.3: return "🟡 Mostly Faithful"
-    if score < 0.5: return "🟠 Partially Hallucinated"
-    return                  "🔴 Highly Hallucinated"
+    return await loop.run_in_executor(_POOL, _score_gaps_sync, gaps, chunks)

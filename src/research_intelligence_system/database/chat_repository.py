@@ -36,32 +36,26 @@ async def create_chat(
 async def get_user_chats(db: AsyncSession, user_id: str) -> List[Chat]:
     result = await db.execute(
         select(Chat)
-        .where(Chat.user_id == uuid.UUID(user_id), Chat.is_deleted == False)
+        .where(Chat.user_id == uuid.UUID(user_id), Chat.is_deleted.is_(False))
         .order_by(Chat.updated_at.desc())
     )
     return list(result.scalars().all())
 
 
-async def get_chat(
-    db: AsyncSession, chat_id: str, user_id: str
-) -> Optional[Chat]:
+async def get_chat(db: AsyncSession, chat_id: str, user_id: str) -> Optional[Chat]:
     return await db.scalar(
         select(Chat)
         .where(
             Chat.id == uuid.UUID(chat_id),
             Chat.user_id == uuid.UUID(user_id),
-            Chat.is_deleted == False,
+            Chat.is_deleted.is_(False),
         )
         .options(selectinload(Chat.messages))
     )
 
 
 async def update_chat_title(db: AsyncSession, chat_id: str, title: str) -> None:
-    await db.execute(
-        update(Chat)
-        .where(Chat.id == uuid.UUID(chat_id))
-        .values(title=title)
-    )
+    await db.execute(update(Chat).where(Chat.id == uuid.UUID(chat_id)).values(title=title))
     await db.commit()
 
 
@@ -103,8 +97,6 @@ async def save_message(
 
 async def get_chat_messages(db: AsyncSession, chat_id: str) -> List[Message]:
     result = await db.execute(
-        select(Message)
-        .where(Message.chat_id == uuid.UUID(chat_id))
-        .order_by(Message.created_at)
+        select(Message).where(Message.chat_id == uuid.UUID(chat_id)).order_by(Message.created_at)
     )
     return list(result.scalars().all())

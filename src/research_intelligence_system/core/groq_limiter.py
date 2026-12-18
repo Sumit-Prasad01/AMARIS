@@ -30,26 +30,26 @@ logger = get_logger(__name__)
 
 # ── Per-model TPM budgets (85% of free-tier limit) ────────────────────────────
 _MODEL_TPM: Dict[str, int] = {
-    "llama-3.1-8b-instant":                         5100,
-    "llama-3.3-70b-versatile":                      5100,
-    "llama3-70b-8192":                              5100,
-    "openai/gpt-oss-120b":                          5100,
-    "meta-llama/llama-4-scout-17b-16e-instruct":    5100,
+    "llama-3.1-8b-instant": 5100,
+    "llama-3.3-70b-versatile": 5100,
+    "llama3-70b-8192": 5100,
+    "openai/gpt-oss-120b": 5100,
+    "meta-llama/llama-4-scout-17b-16e-instruct": 5100,
 }
 _DEFAULT_TPM = 5100
 
 # ── Token estimates per stage (calibrated from observed usage) ────────────────
 STAGE_TOKENS: Dict[str, int] = {
-    "extraction":          1200,
-    "summarization":        900,
-    "critic":              1100,
-    "critic_refine":        900,
-    "triples":             1800,
-    "gap_detection":       1900,
-    "comparison":          1500,
-    "lit_review_themes":    800,
+    "extraction": 1200,
+    "summarization": 900,
+    "critic": 1100,
+    "critic_refine": 900,
+    "triples": 1800,
+    "gap_detection": 1900,
+    "comparison": 1500,
+    "lit_review_themes": 800,
     "lit_review_generate": 2000,
-    "qa":                  1000,
+    "qa": 1000,
 }
 
 _MIN_INTER_STAGE_GAP: float = 4.0
@@ -120,14 +120,14 @@ class GroqRateLimiter:
         redis_getter: Optional[Callable[[], Awaitable[Any]]] = None,
         clock: Optional[Callable[[], float]] = None,
     ) -> None:
-        self._lock            = threading.Lock()
+        self._lock = threading.Lock()
         self._async_lock: Optional[asyncio.Lock] = None
-        self._usage:          Dict[str, list] = {}
-        self._window          = 60.0
-        self._last_call:      float = 0.0
-        self._redis_getter    = redis_getter
-        self._clock           = clock
-        self._lua_script:     Any = None
+        self._usage: Dict[str, list] = {}
+        self._window = 60.0
+        self._last_call: float = 0.0
+        self._redis_getter = redis_getter
+        self._clock = clock
+        self._lua_script: Any = None
 
     def _now_local(self) -> float:
         return self._clock() if self._clock else time.monotonic()
@@ -151,9 +151,7 @@ class GroqRateLimiter:
 
     def _clean_window(self, model: str) -> None:
         cutoff = self._now_local() - self._window
-        self._usage[model] = [
-            (t, tok) for t, tok in self._usage.get(model, []) if t > cutoff
-        ]
+        self._usage[model] = [(t, tok) for t, tok in self._usage.get(model, []) if t > cutoff]
 
     def _used_tokens(self, model: str) -> int:
         self._clean_window(model)
@@ -206,8 +204,8 @@ class GroqRateLimiter:
 
     def wait_needed(self, model: str, estimated_tokens: int) -> float:
         with self._lock:
-            now    = self._now_local()
-            used   = self._used_tokens(model)
+            now = self._now_local()
+            used = self._used_tokens(model)
             budget = self._budget(model)
 
             token_wait = 0.0
@@ -219,9 +217,7 @@ class GroqRateLimiter:
             gap_wait = max(0.0, _MIN_INTER_STAGE_GAP - (now - self._last_call))
             return max(token_wait, gap_wait)
 
-    async def _try_redis_reserve(
-        self, r: Any, model: str, tokens: int
-    ) -> float:
+    async def _try_redis_reserve(self, r: Any, model: str, tokens: int) -> float:
         """Attempt atomic reservation in Redis; returns 0.0 on success or wait seconds."""
         usage_key = f"groq:usage:{model}"
         last_key = "groq:last_call"
@@ -269,9 +265,7 @@ class GroqRateLimiter:
             await r.expire(usage_key, int(self._window) + 10)
             return 0.0
 
-    async def _redis_wait_and_reserve(
-        self, r: Any, model: str, stage: str, tokens: int
-    ) -> None:
+    async def _redis_wait_and_reserve(self, r: Any, model: str, stage: str, tokens: int) -> None:
         while True:
             wait = await self._try_redis_reserve(r, model, tokens)
             if wait <= 0:
@@ -282,8 +276,8 @@ class GroqRateLimiter:
 
     async def wait_for_budget(
         self,
-        model:            str,
-        stage:            str,
+        model: str,
+        stage: str,
         estimated_tokens: Optional[int] = None,
     ) -> None:
         tokens = estimated_tokens or STAGE_TOKENS.get(stage, 2000)
@@ -330,6 +324,7 @@ def sync_wait_for_groq(model: str, stage: str) -> None:
     loop = asyncio.new_event_loop()
     try:
         if _limiter._redis_getter is None and _limiter._use_redis() and settings.REDIS_URL:
+
             async def _run_with_loop_redis() -> None:
                 client = await aioredis.from_url(
                     settings.REDIS_URL,

@@ -41,6 +41,7 @@ Cross-paper (sequential):
   Stage 12: Literature Review
 ─────────────────────────────────────────────────────────────────────────────
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -163,45 +164,48 @@ async def _retry_transient(
 
 
 # ── Constants ─────────────────────────────────────────────────────────────────
-_ARXIV_DELAY  = 5    # seconds between arXiv calls to avoid 429
+_ARXIV_DELAY = 5  # seconds between arXiv calls to avoid 429
 _QDRANT_LIMIT = 200  # max chunks to fetch per paper
 
 
 # ── State ─────────────────────────────────────────────────────────────────────
 class OrchestratorState(TypedDict):
-    chat_id:          str
-    paper_ids:        List[str]
-    llm_id:           str
-    paper_count:      int
-    results:          Dict[str, Any]
-    comparison:       Dict[str, Any]
-    lit_review:       Dict[str, Any]
+    chat_id: str
+    paper_ids: List[str]
+    llm_id: str
+    paper_count: int
+    results: Dict[str, Any]
+    comparison: Dict[str, Any]
+    lit_review: Dict[str, Any]
     cross_paper_gaps: Dict[str, Any]
-    errors:           List[str]
-    current_step:     str
+    errors: List[str]
+    current_step: str
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 async def _fetch_sections(chat_id: str, paper_id: str) -> Dict[str, str]:
     """Fetch chunks for a single paper from Qdrant and group by section."""
-    results, _ = _store.client.scroll(
+    results, _ = await asyncio.to_thread(
+        _store.client.scroll,
         collection_name=COLLECTION_NAME,
-        scroll_filter=Filter(must=[
-            FieldCondition(key="metadata.chat_id", match=MatchValue(value=chat_id)),
-            FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id))),
-        ]),
+        scroll_filter=Filter(
+            must=[
+                FieldCondition(key="metadata.chat_id", match=MatchValue(value=chat_id)),
+                FieldCondition(key="metadata.paper_id", match=MatchValue(value=str(paper_id))),
+            ]
+        ),
         limit=_QDRANT_LIMIT,
         with_payload=True,
         with_vectors=False,
     )
 
     sections: Dict[str, List[str]] = {
-        "abstract":     [],
+        "abstract": [],
         "introduction": [],
-        "methodology":  [],
-        "results":      [],
-        "conclusion":   [],
-        "body":         [],
+        "methodology": [],
+        "results": [],
+        "conclusion": [],
+        "body": [],
     }
 
     for point in results:
@@ -221,12 +225,12 @@ async def _fetch_similar_papers(
     """Fetch similar papers via entity-based arXiv query."""
     try:
         similar = await ArxivService().search_by_entities(
-            models      = entities.get("models",   []),
-            datasets    = entities.get("datasets", []),
-            methods     = entities.get("methods",  []),
-            tasks       = entities.get("tasks",    []),
-            title       = entities.get("title", filename or ""),
-            max_results = 5,
+            models=entities.get("models", []),
+            datasets=entities.get("datasets", []),
+            methods=entities.get("methods", []),
+            tasks=entities.get("tasks", []),
+            title=entities.get("title", filename or ""),
+            max_results=5,
         )
         await asyncio.sleep(_ARXIV_DELAY)
         return similar
@@ -364,9 +368,7 @@ async def _execute_tracked_stage(
                         error=stage_error,
                     )
             except Exception as track_err:
-                logger.warning(
-                    f"[OBSERVABILITY] finish_stage_run failed ({stage}): {track_err}"
-                )
+                logger.warning(f"[OBSERVABILITY] finish_stage_run failed ({stage}): {track_err}")
         if job_stage_id and db is not None:
             try:
                 async with db_lock:
@@ -384,13 +386,13 @@ async def _execute_tracked_stage(
 
 
 async def _run_single_paper(
-    chat_id:  str,
+    chat_id: str,
     paper_id: str,
-    llm_id:   str,
-    db:       AsyncSession,
-    run_id:   Optional[str] = None,
-    db_lock:  Optional[asyncio.Lock] = None,
-    job_id:   Optional[str] = None,
+    llm_id: str,
+    db: AsyncSession,
+    run_id: Optional[str] = None,
+    db_lock: Optional[asyncio.Lock] = None,
+    job_id: Optional[str] = None,
     completed_keys: Optional[Set[Tuple[Optional[str], str]]] = None,
 ) -> Dict[str, Any]:
     """
@@ -408,7 +410,7 @@ async def _run_single_paper(
     async with lock:
         await set_analysis_status(db, paper_id, "running")
 
-    entities   = {}
+    entities = {}
     gap_result: Optional[Dict] = None
 
     try:
@@ -435,9 +437,7 @@ async def _run_single_paper(
             logger.info(f"[ORCHESTRATOR] extraction paper_id={paper_id}")
             t = time.monotonic()
             try:
-                ext = await ExtractionAgent(llm_id=llm_id).extract(
-                    paper_id, sections_text
-                )
+                ext = await ExtractionAgent(llm_id=llm_id).extract(paper_id, sections_text)
             except Exception as e:
                 raise RuntimeError(f"Extraction failed: {e}") from e
             finally:
@@ -445,13 +445,18 @@ async def _run_single_paper(
             async with lock:
                 await save_entities(db, paper_id, ext)
             logger.info(
-                f"[ORCHESTRATOR] extraction done ({time.monotonic()-t:.1f}s) "
+                f"[ORCHESTRATOR] extraction done ({time.monotonic() - t:.1f}s) "
                 f"entities={sum(len(v) for v in ext.values() if isinstance(v, list))}"
             )
             return ext
 
         entities = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "entity_extraction", _stage_extraction,
+            db,
+            lock,
+            run_id,
+            chat_id,
+            "entity_extraction",
+            _stage_extraction,
             paper_id=paper_id,
             job_id=job_id,
             completed_keys=completed_keys,
@@ -473,11 +478,16 @@ async def _run_single_paper(
                 notify_groq_complete()
             async with lock:
                 await save_summaries(db, paper_id, sums)
-            logger.info(f"[ORCHESTRATOR] summarization done ({time.monotonic()-t:.1f}s)")
+            logger.info(f"[ORCHESTRATOR] summarization done ({time.monotonic() - t:.1f}s)")
             return sums
 
         summaries = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "summarization", _stage_summarization,
+            db,
+            lock,
+            run_id,
+            chat_id,
+            "summarization",
+            _stage_summarization,
             paper_id=paper_id,
             job_id=job_id,
             completed_keys=completed_keys,
@@ -495,18 +505,22 @@ async def _run_single_paper(
                 "overall": summaries.get("comprehensive", summaries.get("overall", "")),
             }
             res = await CriticAgent(llm_id=llm_id).evaluate(
-                paper_id, critic_summaries, entities, chunks=chunks,
+                paper_id,
+                critic_summaries,
+                entities,
+                chunks=chunks,
             )
             async with lock:
                 await save_critic_output(
-                    db, paper_id,
-                    refined_summary  = res["refined_summary"],
-                    quality_score    = res["quality_score"],
-                    missing_entities = res["missing_entities"],
-                    critic_validated = res["critic_validated"],
+                    db,
+                    paper_id,
+                    refined_summary=res["refined_summary"],
+                    quality_score=res["quality_score"],
+                    missing_entities=res["missing_entities"],
+                    critic_validated=res["critic_validated"],
                 )
             logger.info(
-                f"[ORCHESTRATOR] critic done ({time.monotonic()-t:.1f}s) "
+                f"[ORCHESTRATOR] critic done ({time.monotonic() - t:.1f}s) "
                 f"score={res['quality_score']}"
             )
             return res
@@ -521,7 +535,12 @@ async def _run_single_paper(
             }
 
         critic_result = await _execute_tracked_stage(
-            db, lock, run_id, chat_id, "critic", _stage_critic,
+            db,
+            lock,
+            run_id,
+            chat_id,
+            "critic",
+            _stage_critic,
             paper_id=paper_id,
             job_id=job_id,
             completed_keys=completed_keys,
@@ -535,22 +554,23 @@ async def _run_single_paper(
             logger.info(f"[ORCHESTRATOR] hallucination detection paper_id={paper_id}")
             t = time.monotonic()
             hall_result = await compute_hallucination_score(
-                summary = critic_result["refined_summary"],
-                chunks  = chunks,
+                summary=critic_result["refined_summary"],
+                chunks=chunks,
             )
             async with lock:
                 await save_hallucination(
-                    db, paper_id,
-                    hallucination_score    = hall_result["hallucination_score"],
-                    faithfulness_score     = hall_result["faithfulness_score"],
-                    hallucinated_sentences = hall_result["hallucinated_sentences"],
+                    db,
+                    paper_id,
+                    hallucination_score=hall_result["hallucination_score"],
+                    faithfulness_score=hall_result["faithfulness_score"],
+                    hallucinated_sentences=hall_result["hallucinated_sentences"],
                 )
             logger.info(
-                f"[HALLUCINATION] sentences={hall_result.get('total_sentences',0)} "
-                f"supported={hall_result.get('supported_count',0)} "
-                f"hallucinated={hall_result.get('hallucinated_count',0)} "
+                f"[HALLUCINATION] sentences={hall_result.get('total_sentences', 0)} "
+                f"supported={hall_result.get('supported_count', 0)} "
+                f"hallucinated={hall_result.get('hallucinated_count', 0)} "
                 f"rate={hall_result['hallucination_score']:.2f} "
-                f"({time.monotonic()-t:.1f}s)"
+                f"({time.monotonic() - t:.1f}s)"
             )
 
         await _execute_tracked_stage(
@@ -578,12 +598,13 @@ async def _run_single_paper(
             finally:
                 notify_groq_complete()
             logger.info(
-                f"[ORCHESTRATOR] triples done ({time.monotonic()-t:.1f}s) "
-                f"count={len(extracted)}"
+                f"[ORCHESTRATOR] triples done ({time.monotonic() - t:.1f}s) count={len(extracted)}"
             )
             return extracted
 
-        triples_skipped = completed_keys is not None and (paper_id, "triple_extraction") in completed_keys
+        triples_skipped = (
+            completed_keys is not None and (paper_id, "triple_extraction") in completed_keys
+        )
         triples = await _execute_tracked_stage(
             db,
             lock,
@@ -608,6 +629,7 @@ async def _run_single_paper(
             completed_keys is not None and (paper_id, "triple_filter") in completed_keys
         )
         if triples and not triple_filter_skipped:
+
             async def _stage_triple_filter() -> Tuple[List[Dict], List[Dict]]:
                 logger.info(f"[ORCHESTRATOR] triple faithfulness filter paper_id={paper_id}")
                 t = time.monotonic()
@@ -618,7 +640,7 @@ async def _run_single_paper(
                     f"[TRIPLE FILTER] kept={triple_result['kept_count']} "
                     f"removed={triple_result['removed_count']} "
                     f"faithfulness={triple_result.get('faithfulness_rate', 1.0):.2f} "
-                    f"({time.monotonic()-t:.1f}s)"
+                    f"({time.monotonic() - t:.1f}s)"
                 )
                 return kept, all_tr
 
@@ -666,10 +688,13 @@ async def _run_single_paper(
             logger.info(f"[ORCHESTRATOR] building graph paper_id={paper_id}")
             t = time.monotonic()
             await GraphBuilder().build(
-                chat_id, paper_id, entities, triples,
+                chat_id,
+                paper_id,
+                entities,
+                triples,
                 filename=paper.filename or "",
             )
-            logger.info(f"[ORCHESTRATOR] graph built ({time.monotonic()-t:.1f}s)")
+            logger.info(f"[ORCHESTRATOR] graph built ({time.monotonic() - t:.1f}s)")
 
         await _execute_tracked_stage(
             db,
@@ -693,8 +718,7 @@ async def _run_single_paper(
             async with lock:
                 await save_similar_papers(db, paper_id, sim)
             logger.info(
-                f"[ORCHESTRATOR] similar papers done ({time.monotonic()-t:.1f}s) "
-                f"count={len(sim)}"
+                f"[ORCHESTRATOR] similar papers done ({time.monotonic() - t:.1f}s) count={len(sim)}"
             )
             return sim
 
@@ -718,23 +742,24 @@ async def _run_single_paper(
             t = time.monotonic()
             try:
                 res = await GapDetectionAgent(llm_id=llm_id).detect(
-                    chat_id        = chat_id,
-                    paper_id       = paper_id,
-                    entities       = entities,
-                    similar_papers = similar,
+                    chat_id=chat_id,
+                    paper_id=paper_id,
+                    entities=entities,
+                    similar_papers=similar,
                 )
             finally:
                 notify_groq_complete()
             async with lock:
                 await save_gaps(
-                    db, paper_id,
-                    research_gaps     = res["research_gaps"],
-                    missing_edges     = res["missing_edges"],
-                    future_directions = res["future_directions"],
-                    novelty_score     = res["novelty_score"],
+                    db,
+                    paper_id,
+                    research_gaps=res["research_gaps"],
+                    missing_edges=res["missing_edges"],
+                    future_directions=res["future_directions"],
+                    novelty_score=res["novelty_score"],
                 )
             logger.info(
-                f"[ORCHESTRATOR] gap detection done ({time.monotonic()-t:.1f}s) "
+                f"[ORCHESTRATOR] gap detection done ({time.monotonic() - t:.1f}s) "
                 f"gaps={len(res['research_gaps'])} "
                 f"novelty={res['novelty_score']}"
             )
@@ -770,25 +795,25 @@ async def _run_single_paper(
         # ── Stage 9b: Gap Evidence Scoring ───────────────────────────────────
         # Cross-encoder only — no LLM, no throttling.
         if gap_result:
+
             async def _stage_gap_scoring() -> None:
                 logger.info(f"[ORCHESTRATOR] gap evidence scoring paper_id={paper_id}")
                 t = time.monotonic()
-                gap_scored = await score_gap_evidence(
-                    gap_result["research_gaps"], chunks
-                )
+                gap_scored = await score_gap_evidence(gap_result["research_gaps"], chunks)
                 gap_result["research_gaps"] = gap_scored["scored_gaps"]
                 logger.info(
                     f"[GAP FILTER] scored={len(gap_scored['scored_gaps'])} "
                     f"low_confidence={gap_scored['low_confidence_count']} "
-                    f"({time.monotonic()-t:.1f}s)"
+                    f"({time.monotonic() - t:.1f}s)"
                 )
                 async with lock:
                     await save_gaps(
-                        db, paper_id,
-                        research_gaps     = gap_result["research_gaps"],
-                        missing_edges     = gap_result["missing_edges"],
-                        future_directions = gap_result["future_directions"],
-                        novelty_score     = gap_result["novelty_score"],
+                        db,
+                        paper_id,
+                        research_gaps=gap_result["research_gaps"],
+                        missing_edges=gap_result["missing_edges"],
+                        future_directions=gap_result["future_directions"],
+                        novelty_score=gap_result["novelty_score"],
                     )
 
             await _execute_tracked_stage(
@@ -810,15 +835,15 @@ async def _run_single_paper(
         # Always non-fatal — must never block pipeline completion.
         async def _stage_graph_evolution() -> None:
             logger.info(f"[ORCHESTRATOR] graph evolution snapshot paper_id={paper_id}")
-            paper_year   = int(entities.get("year") or 0)
+            paper_year = int(entities.get("year") or 0)
             current_gaps = gap_result["research_gaps"] if gap_result else []
             async with lock:
                 await GraphEvolutionTracker().snapshot(
-                    db         = db,
-                    chat_id    = chat_id,
-                    paper_id   = paper_id,
-                    paper_year = paper_year,
-                    gaps       = current_gaps,
+                    db=db,
+                    chat_id=chat_id,
+                    paper_id=paper_id,
+                    paper_year=paper_year,
+                    gaps=current_gaps,
                 )
 
         await _execute_tracked_stage(
@@ -842,13 +867,13 @@ async def _run_single_paper(
         logger.info(f"[ORCHESTRATOR] paper_id={paper_id} complete ({elapsed:.1f}s total)")
 
         return {
-            "paper_id":      paper_id,
-            "entities":      entities,
-            "summaries":     summaries,
+            "paper_id": paper_id,
+            "entities": entities,
+            "summaries": summaries,
             "critic_result": critic_result,
-            "triples":       triples,
-            "gap_result":    gap_result,
-            "status":        "complete",
+            "triples": triples,
+            "gap_result": gap_result,
+            "status": "complete",
         }
 
     except JobCancelledError:
@@ -878,14 +903,14 @@ async def _noop_coro() -> None:
 # ── Orchestrator nodes ────────────────────────────────────────────────────────
 def _detect_task_node(state: OrchestratorState) -> OrchestratorState:
     count = len(state["paper_ids"])
-    task  = "single_paper_with_web" if count == 1 else "multi_paper_comparison"
+    task = "single_paper_with_web" if count == 1 else "multi_paper_comparison"
     logger.info(f"[ORCHESTRATOR] task={task} papers={count}")
     return {**state, "paper_count": count, "current_step": task}
 
 
 async def _run_per_paper_node(
     state: OrchestratorState,
-    db:    AsyncSession,
+    db: AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
     job_id: Optional[str] = None,
@@ -895,22 +920,25 @@ async def _run_per_paper_node(
     lock = db_lock or asyncio.Lock()
     logger.info(f"[ORCHESTRATOR] running {state['paper_count']} papers in parallel")
 
-    results_list = await asyncio.gather(*[
-        _run_single_paper(
-            chat_id  = state["chat_id"],
-            paper_id = pid,
-            llm_id   = state["llm_id"],
-            db       = db,
-            run_id   = run_id,
-            db_lock  = lock,
-            job_id   = job_id,
-            completed_keys = completed_keys,
-        )
-        for pid in state["paper_ids"]
-    ], return_exceptions=True)
+    results_list = await asyncio.gather(
+        *[
+            _run_single_paper(
+                chat_id=state["chat_id"],
+                paper_id=pid,
+                llm_id=state["llm_id"],
+                db=db,
+                run_id=run_id,
+                db_lock=lock,
+                job_id=job_id,
+                completed_keys=completed_keys,
+            )
+            for pid in state["paper_ids"]
+        ],
+        return_exceptions=True,
+    )
 
     results: Dict[str, Any] = {}
-    errors  = list(state.get("errors", []))
+    errors = list(state.get("errors", []))
 
     for r in results_list:
         if isinstance(r, JobCancelledError):
@@ -927,7 +955,7 @@ async def _run_per_paper_node(
 
 async def _run_comparison_node(
     state: OrchestratorState,
-    db:    AsyncSession,
+    db: AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
     job_id: Optional[str] = None,
@@ -942,24 +970,24 @@ async def _run_comparison_node(
     async def _stage_comparison() -> Dict[str, Any]:
         logger.info(f"[ORCHESTRATOR] comparison type={state['current_step']}")
         t = time.monotonic()
-        analyses   = await get_paper_analyses(db, state["chat_id"])
+        analyses = await get_paper_analyses(db, state["chat_id"])
         comparison = await ComparisonAgent(llm_id=state["llm_id"]).compare(
-            chat_id        = state["chat_id"],
-            paper_analyses = analyses,
-            use_web        = len(analyses) == 1,
+            chat_id=state["chat_id"],
+            paper_analyses=analyses,
+            use_web=len(analyses) == 1,
         )
         await save_comparison(
             db,
-            chat_id          = state["chat_id"],
-            paper_ids        = [str(a.id) for a in analyses],
-            comparison_type  = "web_augmented" if len(analyses) == 1 else "direct",
-            comparison_table = comparison.get("comparison_table", {}),
-            ranking          = comparison.get("ranking", ""),
-            evolution_trends = comparison.get("evolution_trends", ""),
-            positioning      = comparison.get("positioning", ""),
-            web_papers_used  = comparison.get("web_papers_used", []),
+            chat_id=state["chat_id"],
+            paper_ids=[str(a.id) for a in analyses],
+            comparison_type="web_augmented" if len(analyses) == 1 else "direct",
+            comparison_table=comparison.get("comparison_table", {}),
+            ranking=comparison.get("ranking", ""),
+            evolution_trends=comparison.get("evolution_trends", ""),
+            positioning=comparison.get("positioning", ""),
+            web_papers_used=comparison.get("web_papers_used", []),
         )
-        logger.info(f"[ORCHESTRATOR] comparison done ({time.monotonic()-t:.1f}s)")
+        logger.info(f"[ORCHESTRATOR] comparison done ({time.monotonic() - t:.1f}s)")
         return comparison
 
     async def _skip_comparison() -> Dict[str, Any]:
@@ -993,7 +1021,7 @@ async def _run_comparison_node(
 
 async def _run_cross_paper_gaps_node(
     state: OrchestratorState,
-    db:    AsyncSession,
+    db: AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
     job_id: Optional[str] = None,
@@ -1011,15 +1039,16 @@ async def _run_cross_paper_gaps_node(
         from src.research_intelligence_system.agents.cross_paper_gap_detection import (
             detect_cross_paper_gaps,
         )
+
         analyses = await get_paper_analyses(db, state["chat_id"])
-        result   = await detect_cross_paper_gaps(
-            chat_id        = state["chat_id"],
-            paper_analyses = analyses,
-            llm_id         = state["llm_id"],
+        result = await detect_cross_paper_gaps(
+            chat_id=state["chat_id"],
+            paper_analyses=analyses,
+            llm_id=state["llm_id"],
         )
         logger.info(
             f"[CROSS GAP] {len(result.get('cross_paper_gaps', []))} gaps found "
-            f"({time.monotonic()-t:.1f}s)"
+            f"({time.monotonic() - t:.1f}s)"
         )
         return result
 
@@ -1052,7 +1081,7 @@ async def _run_cross_paper_gaps_node(
 
 async def _run_literature_review_node(
     state: OrchestratorState,
-    db:    AsyncSession,
+    db: AsyncSession,
     run_id: Optional[str] = None,
     db_lock: Optional[asyncio.Lock] = None,
     job_id: Optional[str] = None,
@@ -1067,27 +1096,27 @@ async def _run_literature_review_node(
     async def _stage_lit_review() -> Dict[str, Any]:
         logger.info("[ORCHESTRATOR] literature review")
         t = time.monotonic()
-        analyses   = await get_paper_analyses(db, state["chat_id"])
+        analyses = await get_paper_analyses(db, state["chat_id"])
         lit_review = await LiteratureReviewAgent(llm_id=state["llm_id"]).generate(
-            chat_id    = state["chat_id"],
-            analyses   = analyses,
-            comparison = state.get("comparison", {}),
+            chat_id=state["chat_id"],
+            analyses=analyses,
+            comparison=state.get("comparison", {}),
         )
         await save_literature_review(
             db,
-            chat_id               = state["chat_id"],
-            paper_ids             = [str(a.id) for a in analyses],
-            themes                = lit_review.get("themes",                []),
-            review_text           = lit_review.get("review_text",           ""),
-            research_gaps_summary = lit_review.get("research_gaps_summary", ""),
-            future_directions     = lit_review.get("future_directions",     ""),
-            overall_quality       = lit_review.get("overall_quality",       0.0),
-            cross_paper_gaps      = state["cross_paper_gaps"].get("cross_paper_gaps",     []),
-            field_level_insight   = state["cross_paper_gaps"].get("field_level_insight",  ""),
-            cross_paper_novelty   = state["cross_paper_gaps"].get("overall_novelty_score", 0.0),
+            chat_id=state["chat_id"],
+            paper_ids=[str(a.id) for a in analyses],
+            themes=lit_review.get("themes", []),
+            review_text=lit_review.get("review_text", ""),
+            research_gaps_summary=lit_review.get("research_gaps_summary", ""),
+            future_directions=lit_review.get("future_directions", ""),
+            overall_quality=lit_review.get("overall_quality", 0.0),
+            cross_paper_gaps=state["cross_paper_gaps"].get("cross_paper_gaps", []),
+            field_level_insight=state["cross_paper_gaps"].get("field_level_insight", ""),
+            cross_paper_novelty=state["cross_paper_gaps"].get("overall_novelty_score", 0.0),
         )
         logger.info(
-            f"[ORCHESTRATOR] literature review done ({time.monotonic()-t:.1f}s) "
+            f"[ORCHESTRATOR] literature review done ({time.monotonic() - t:.1f}s) "
             f"quality={lit_review.get('overall_quality', 0.0)}"
         )
         return lit_review
@@ -1123,18 +1152,17 @@ async def _run_literature_review_node(
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class OrchestratorAgent:
-
     def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
         self.llm_id = llm_id
 
     async def run_full_analysis(
         self,
-        chat_id:   str,
+        chat_id: str,
         paper_ids: List[str],
-        db:        AsyncSession,
-        resume:    bool = True,
-        force:     bool = False,
-        job_id:    Optional[str] = None,
+        db: AsyncSession,
+        resume: bool = True,
+        force: bool = False,
+        job_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Full analysis pipeline for one or more papers.
@@ -1165,38 +1193,53 @@ class OrchestratorAgent:
                 logger.warning(f"[OBSERVABILITY] create_analysis_run failed: {track_err}")
 
         state: OrchestratorState = {
-            "chat_id":          chat_id,
-            "paper_ids":        paper_ids,
-            "llm_id":           self.llm_id,
-            "paper_count":      len(paper_ids),
-            "results":          {},
-            "comparison":       {},
-            "lit_review":       {},
+            "chat_id": chat_id,
+            "paper_ids": paper_ids,
+            "llm_id": self.llm_id,
+            "paper_count": len(paper_ids),
+            "results": {},
+            "comparison": {},
+            "lit_review": {},
             "cross_paper_gaps": {},
-            "errors":           [],
-            "current_step":     "init",
+            "errors": [],
+            "current_step": "init",
         }
 
         run_status = "complete"
         run_error = ""
-        cancelled = False
         try:
             state = _detect_task_node(state)
             state = await _run_per_paper_node(
-                state, db, run_id=run_id, db_lock=db_lock,
-                job_id=job_id, completed_keys=completed_keys,
+                state,
+                db,
+                run_id=run_id,
+                db_lock=db_lock,
+                job_id=job_id,
+                completed_keys=completed_keys,
             )
             state = await _run_comparison_node(
-                state, db, run_id=run_id, db_lock=db_lock,
-                job_id=job_id, completed_keys=completed_keys,
+                state,
+                db,
+                run_id=run_id,
+                db_lock=db_lock,
+                job_id=job_id,
+                completed_keys=completed_keys,
             )
             state = await _run_cross_paper_gaps_node(
-                state, db, run_id=run_id, db_lock=db_lock,
-                job_id=job_id, completed_keys=completed_keys,
+                state,
+                db,
+                run_id=run_id,
+                db_lock=db_lock,
+                job_id=job_id,
+                completed_keys=completed_keys,
             )
             state = await _run_literature_review_node(
-                state, db, run_id=run_id, db_lock=db_lock,
-                job_id=job_id, completed_keys=completed_keys,
+                state,
+                db,
+                run_id=run_id,
+                db_lock=db_lock,
+                job_id=job_id,
+                completed_keys=completed_keys,
             )
 
             if state["errors"]:
@@ -1207,27 +1250,26 @@ class OrchestratorAgent:
             logger.info(
                 f"[ORCHESTRATOR] all done chat_id={chat_id} "
                 f"errors={state['errors']} "
-                f"total={time.monotonic()-t0:.1f}s"
+                f"total={time.monotonic() - t0:.1f}s"
             )
 
             return {
-                "results":    state["results"],
+                "results": state["results"],
                 "comparison": state["comparison"],
                 "lit_review": state["lit_review"],
-                "errors":     state["errors"],
-                "cancelled":  False,
+                "errors": state["errors"],
+                "cancelled": False,
             }
         except JobCancelledError as cancel_exc:
-            cancelled = True
             run_status = "cancelled"
             run_error = str(cancel_exc)
             logger.info(f"[ORCHESTRATOR] cancelled chat_id={chat_id}")
             return {
-                "results":    state["results"],
+                "results": state["results"],
                 "comparison": state["comparison"],
                 "lit_review": state["lit_review"],
-                "errors":     [*state["errors"], run_error],
-                "cancelled":  True,
+                "errors": [*state["errors"], run_error],
+                "cancelled": True,
             }
         except Exception as e:
             run_status = "failed"

@@ -24,12 +24,7 @@ def load_llm(model: str):
     try:
         logger.info(f"Loading LLM: {model}")
 
-        llm = ChatGroq(
-            api_key=settings.GROQ_API_KEY,
-            model=model,
-            streaming=True,        
-            temperature=0.2        
-        )
+        llm = ChatGroq(api_key=settings.GROQ_API_KEY, model=model, streaming=True, temperature=0.2)
 
         return llm
 

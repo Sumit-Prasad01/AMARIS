@@ -16,11 +16,11 @@ import inspect
 from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials
 from jose import JWTError, jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.deps import enforce_rate_limit, get_client_ip, get_ua_hash
+from api.deps import enforce_rate_limit, get_client_ip, get_ua_hash, security
 from api.schemas import LoginRequest, LogoutRequest, RefreshRequest, RegisterRequest
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import ALGORITHM, LOGIN_FAIL_LIMIT
@@ -42,7 +42,6 @@ from src.research_intelligence_system.services.redis_service import (
 )
 
 router = APIRouter(prefix="/auth", tags=["auth"])
-security = HTTPBearer()
 
 
 @router.post("/register", status_code=201)

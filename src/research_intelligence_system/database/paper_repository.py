@@ -23,9 +23,7 @@ logger = get_logger(__name__)
 
 
 # ── PaperAnalysis ─────────────────────────────────────────────────────────────
-async def get_paper_analyses(
-    db: AsyncSession, chat_id: str
-) -> List[PaperAnalysis]:
+async def get_paper_analyses(db: AsyncSession, chat_id: str) -> List[PaperAnalysis]:
     result = await db.execute(
         select(PaperAnalysis)
         .where(PaperAnalysis.chat_id == uuid.UUID(chat_id))
@@ -44,13 +42,10 @@ async def get_paper_by_hash(
             PaperAnalysis.file_hash == file_hash,
         )
     )
-async def get_paper_analysis(
-    db: AsyncSession, paper_id: str
-) -> Optional[PaperAnalysis]:
-    return await db.scalar(
-        select(PaperAnalysis)
-        .where(PaperAnalysis.id == uuid.UUID(paper_id))
-    )
+
+
+async def get_paper_analysis(db: AsyncSession, paper_id: str) -> Optional[PaperAnalysis]:
+    return await db.scalar(select(PaperAnalysis).where(PaperAnalysis.id == uuid.UUID(paper_id)))
 
 
 async def update_paper_analysis(
@@ -60,9 +55,7 @@ async def update_paper_analysis(
 ) -> None:
     """Update any fields on PaperAnalysis by keyword args."""
     await db.execute(
-        update(PaperAnalysis)
-        .where(PaperAnalysis.id == uuid.UUID(paper_id))
-        .values(**kwargs)
+        update(PaperAnalysis).where(PaperAnalysis.id == uuid.UUID(paper_id)).values(**kwargs)
     )
     await db.commit()
 
@@ -74,21 +67,18 @@ async def set_analysis_status(
     error: str = "",
 ) -> None:
     await update_paper_analysis(
-        db, paper_id,
+        db,
+        paper_id,
         analysis_status=status,
         analysis_error=error,
     )
 
 
-async def save_entities(
-    db: AsyncSession, paper_id: str, entities: dict
-) -> None:
+async def save_entities(db: AsyncSession, paper_id: str, entities: dict) -> None:
     await update_paper_analysis(db, paper_id, entities=entities)
 
 
-async def save_summaries(
-    db: AsyncSession, paper_id: str, summaries: dict
-) -> None:
+async def save_summaries(db: AsyncSession, paper_id: str, summaries: dict) -> None:
     await update_paper_analysis(db, paper_id, summaries=summaries)
 
 
@@ -101,7 +91,8 @@ async def save_critic_output(
     critic_validated: bool,
 ) -> None:
     await update_paper_analysis(
-        db, paper_id,
+        db,
+        paper_id,
         refined_summary=refined_summary,
         quality_score=quality_score,
         missing_entities=missing_entities,
@@ -109,22 +100,16 @@ async def save_critic_output(
     )
 
 
-async def save_triples(
-    db: AsyncSession, paper_id: str, chat_id: str, triples: list
-) -> None:
+async def save_triples(db: AsyncSession, paper_id: str, chat_id: str, triples: list) -> None:
     """Idempotently save filtered+rejected triples to KnowledgeTriple and supported triples to PaperAnalysis.triples."""
     pid = uuid.UUID(paper_id)
     cid = uuid.UUID(chat_id)
 
     supported_triples = [t for t in triples if t.get("is_supported", True)]
 
+    await db.execute(delete(KnowledgeTriple).where(KnowledgeTriple.paper_id == pid))
     await db.execute(
-        delete(KnowledgeTriple).where(KnowledgeTriple.paper_id == pid)
-    )
-    await db.execute(
-        update(PaperAnalysis)
-        .where(PaperAnalysis.id == pid)
-        .values(triples=supported_triples)
+        update(PaperAnalysis).where(PaperAnalysis.id == pid).values(triples=supported_triples)
     )
 
     for t in triples:
@@ -143,9 +128,7 @@ async def save_triples(
     await db.commit()
 
 
-async def save_similar_papers(
-    db: AsyncSession, paper_id: str, similar_papers: list
-) -> None:
+async def save_similar_papers(db: AsyncSession, paper_id: str, similar_papers: list) -> None:
     await update_paper_analysis(db, paper_id, similar_papers=similar_papers)
 
 
@@ -158,7 +141,8 @@ async def save_gaps(
     novelty_score: float,
 ) -> None:
     await update_paper_analysis(
-        db, paper_id,
+        db,
+        paper_id,
         research_gaps=research_gaps,
         missing_edges=missing_edges,
         future_directions=future_directions,
@@ -205,9 +189,7 @@ async def save_comparison(
     return comp
 
 
-async def get_comparison(
-    db: AsyncSession, chat_id: str
-) -> Optional[PaperComparison]:
+async def get_comparison(db: AsyncSession, chat_id: str) -> Optional[PaperComparison]:
     return await db.scalar(
         select(PaperComparison)
         .where(PaperComparison.chat_id == uuid.UUID(chat_id))
@@ -225,8 +207,8 @@ async def save_literature_review(
     research_gaps_summary: str,
     future_directions: str,
     overall_quality: float,
-    cross_paper_gaps: list = [],        
-    field_level_insight: str = "",      
+    cross_paper_gaps: Optional[list] = None,
+    field_level_insight: str = "",
     cross_paper_novelty: float = 0.0,
 ) -> LiteratureReview:
     review = LiteratureReview(
@@ -237,9 +219,9 @@ async def save_literature_review(
         research_gaps_summary=research_gaps_summary,
         future_directions=future_directions,
         overall_quality=overall_quality,
-        cross_paper_gaps    = cross_paper_gaps,
-        field_level_insight = field_level_insight,
-        cross_paper_novelty = cross_paper_novelty,
+        cross_paper_gaps=cross_paper_gaps or [],
+        field_level_insight=field_level_insight,
+        cross_paper_novelty=cross_paper_novelty,
     )
     db.add(review)
     await db.commit()
@@ -247,9 +229,7 @@ async def save_literature_review(
     return review
 
 
-async def get_literature_review(
-    db: AsyncSession, chat_id: str
-) -> Optional[LiteratureReview]:
+async def get_literature_review(db: AsyncSession, chat_id: str) -> Optional[LiteratureReview]:
     return await db.scalar(
         select(LiteratureReview)
         .where(LiteratureReview.chat_id == uuid.UUID(chat_id))
@@ -266,59 +246,62 @@ async def save_hallucination(
     hallucinated_sentences: list,
 ) -> None:
     await update_paper_analysis(
-        db, paper_id,
-        hallucination_score     = hallucination_score,
-        faithfulness_score      = faithfulness_score,
-        hallucinated_sentences  = hallucinated_sentences,
+        db,
+        paper_id,
+        hallucination_score=hallucination_score,
+        faithfulness_score=faithfulness_score,
+        hallucinated_sentences=hallucinated_sentences,
     )
 
+
 # ── GraphSnapshot ──────────────────────────────────────────────────────────────
- 
+
+
 async def save_snapshot(
-    db:             AsyncSession,
-    chat_id:        str,
-    paper_id:       str,
-    paper_year:     int,
+    db: AsyncSession,
+    chat_id: str,
+    paper_id: str,
+    paper_year: int,
     snapshot_order: int,
-    node_count:     int,
-    edge_count:     int,
-    gap_count:      int,
-    gaps_closed:    int,
-    gaps_opened:    int,
-    closure_rate:   float,
-    velocity:       float,
-    node_delta:     int,
-    edge_delta:     int,
-    snapshot_data:  dict,
+    node_count: int,
+    edge_count: int,
+    gap_count: int,
+    gaps_closed: int,
+    gaps_opened: int,
+    closure_rate: float,
+    velocity: float,
+    node_delta: int,
+    edge_delta: int,
+    snapshot_data: dict,
 ) -> "GraphSnapshot":
     """
     Save a graph evolution snapshot to the database.
     Called by GraphEvolutionTracker.snapshot() after each paper is processed.
     """
     snap = GraphSnapshot(
-        chat_id        = uuid.UUID(chat_id),
-        paper_id       = uuid.UUID(paper_id),
-        paper_year     = paper_year,
-        snapshot_order = snapshot_order,
-        node_count     = node_count,
-        edge_count     = edge_count,
-        node_delta     = node_delta,
-        edge_delta     = edge_delta,
-        gap_count      = gap_count,
-        gaps_closed    = gaps_closed,
-        gaps_opened    = gaps_opened,
-        closure_rate   = closure_rate,
-        velocity       = velocity,
-        snapshot_data  = snapshot_data,
+        chat_id=uuid.UUID(chat_id),
+        paper_id=uuid.UUID(paper_id),
+        paper_year=paper_year,
+        snapshot_order=snapshot_order,
+        node_count=node_count,
+        edge_count=edge_count,
+        node_delta=node_delta,
+        edge_delta=edge_delta,
+        gap_count=gap_count,
+        gaps_closed=gaps_closed,
+        gaps_opened=gaps_opened,
+        closure_rate=closure_rate,
+        velocity=velocity,
+        snapshot_data=snapshot_data,
     )
     db.add(snap)
     await db.commit()
     await db.refresh(snap)
     return snap
- 
- 
+
+
 async def get_snapshots(
-    db:      AsyncSession,
+    db: AsyncSession,
     chat_id: str,
 ) -> List["GraphSnapshot"]:
     """
@@ -331,10 +314,10 @@ async def get_snapshots(
         .order_by(GraphSnapshot.snapshot_order.asc())
     )
     return list(result.scalars().all())
- 
- 
+
+
 async def get_latest_snapshot(
-    db:      AsyncSession,
+    db: AsyncSession,
     chat_id: str,
 ) -> Optional["GraphSnapshot"]:
     """
@@ -450,7 +433,7 @@ async def get_latest_analysis_run_with_stages(
         return None
     stages_sorted = sorted(
         run.stages,
-        key=lambda s: (s.started_at or datetime.min.replace(tzinfo=timezone.utc)),
+        key=lambda s: s.started_at or datetime.min.replace(tzinfo=timezone.utc),
     )
     return {
         "run_id": str(run.id),
