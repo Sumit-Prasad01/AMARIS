@@ -45,6 +45,7 @@ from src.research_intelligence_system.database.paper_repository import (
     get_paper_analyses,
     get_paper_analysis,
     get_paper_by_hash,
+    get_paper_figures,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import chat_id_var
@@ -410,26 +411,39 @@ async def get_analysis(
     comparison = await get_comparison(db, chat_id)
     lit_review = await get_literature_review(db, chat_id)
 
-    paper_list = [
-        {
-            "paper_id": str(a.id),
-            "filename": a.filename,
-            "status": a.analysis_status,
-            "entities": a.entities,
-            "summaries": a.summaries,
-            "refined_summary": a.refined_summary,
-            "quality_score": a.quality_score,
-            "research_gaps": a.research_gaps,
-            "future_directions": a.future_directions,
-            "triples": a.triples,
-            "similar_papers": a.similar_papers,
-            "hallucination_score": a.hallucination_score,
-            "faithfulness_score": a.faithfulness_score,
-            "hallucinated_sentences": a.hallucinated_sentences,
-            "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
-        }
-        for a in analyses
-    ]
+    paper_list = []
+    for a in analyses:
+        figs = await get_paper_figures(db, str(a.id)) if db is not None else []
+        paper_list.append(
+            {
+                "paper_id": str(a.id),
+                "filename": a.filename,
+                "status": a.analysis_status,
+                "entities": a.entities,
+                "summaries": a.summaries,
+                "refined_summary": a.refined_summary,
+                "quality_score": a.quality_score,
+                "research_gaps": a.research_gaps,
+                "future_directions": a.future_directions,
+                "triples": a.triples,
+                "similar_papers": a.similar_papers,
+                "hallucination_score": a.hallucination_score,
+                "faithfulness_score": a.faithfulness_score,
+                "hallucinated_sentences": a.hallucinated_sentences,
+                "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
+                "figures": [
+                    {
+                        "id": str(f.id),
+                        "page": f.page,
+                        "caption": f.caption,
+                        "width": f.width,
+                        "height": f.height,
+                        "has_image": bool(f.image_path),
+                    }
+                    for f in figs
+                ],
+            }
+        )
 
     return {
         "papers": paper_list,
@@ -493,6 +507,48 @@ async def get_paper_page_image(
         png_bytes = await asyncio.to_thread(_render_pdf_page_png, pdf_path, page_number, highlight)
     except ValueError as exc:
         raise HTTPException(404, str(exc))
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@router.get("/{chat_id}/papers/{paper_id}/figures/{figure_id}.png")
+async def get_paper_figure_image(
+    chat_id: str,
+    paper_id: str,
+    figure_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve an extracted embedded figure PNG with ownership and path-containment checks."""
+    await _get_owned_chat(db, chat_id, user)
+    try:
+        uuid.UUID(paper_id)
+        uuid.UUID(figure_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid paper_id or figure_id.")
+
+    paper = await get_paper_analysis(db, paper_id)
+    if not paper or str(paper.chat_id) != str(chat_id):
+        raise HTTPException(404, "Paper not found.")
+
+    figs = await get_paper_figures(db, paper_id)
+    target = next((f for f in figs if str(f.id) == str(figure_id)), None)
+    if not target or not target.image_path:
+        raise HTTPException(404, "Figure image not found.")
+
+    allowed_root = os.path.realpath(os.path.join(BASE_DIR, str(chat_id)))
+    resolved = os.path.realpath(target.image_path)
+    if not resolved.startswith(allowed_root + os.sep) or not os.path.isfile(resolved):
+        raise HTTPException(404, "Figure file not found on disk.")
+
+    def _read_bytes() -> bytes:
+        with open(resolved, "rb") as fh:
+            return fh.read()
+
+    png_bytes = await asyncio.to_thread(_read_bytes)
     return Response(
         content=png_bytes,
         media_type="image/png",

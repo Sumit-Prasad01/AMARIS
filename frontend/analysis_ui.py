@@ -11,7 +11,7 @@ import streamlit.components.v1 as components
 
 from frontend.export_ui import clean_paper_name, render_export_button
 from frontend.graph_ui import render_gap_evolution_tab, render_knowledge_graph_tab
-from frontend.page_viewer import render_view_page_button
+from frontend.page_viewer import fetch_figure_png, render_view_page_button
 
 _RELATION_COLORS = {
     "TRAINED_ON": "#6366f1",
@@ -338,6 +338,20 @@ def _render_overview_tab(
                 )
                 for d in dirs:
                     st.markdown(f"→ {d}")
+
+        # ── Figures ───────────────────────────────────────────────────────────
+        figures = paper.get("figures", [])
+        if figures:
+            with st.expander(f"🖼️ Figures ({len(figures)})"):
+                for fig in figures:
+                    f_id = str(fig.get("id") or "")
+                    f_page = fig.get("page", 1)
+                    f_cap = html.escape(str(fig.get("caption") or f"Figure on page {f_page}"))
+                    st.markdown(f"**p. {f_page}** — {f_cap}", unsafe_allow_html=True)
+                    if fig.get("has_image") and f_id and backend_url and headers and chat_id:
+                        img_bytes = fetch_figure_png(backend_url, headers, chat_id, paper_id, f_id)
+                        if img_bytes:
+                            st.image(img_bytes, caption=f"Page {f_page}", use_container_width=True)
 
         # ── Similar Papers ────────────────────────────────────────────────────
         if similar:

@@ -151,11 +151,41 @@ class PaperAnalysis(Base):
         "KnowledgeTriple", back_populates="paper", cascade="all, delete-orphan"
     )
     tables_rel = relationship("PaperTable", back_populates="paper", cascade="all, delete-orphan")
+    figures_rel = relationship("PaperFigure", back_populates="paper", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("ix_paper_chat", "chat_id"),
         Index("ix_paper_hash", "file_hash"),
         Index("uq_paper_chat_hash", "chat_id", "file_hash", unique=True),
+    )
+
+
+class PaperFigure(Base):
+    """Extracted figures/images and captions linked to uploaded PDFs."""
+
+    __tablename__ = "paper_figures"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("paper_analyses.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chat_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    page = Column(Integer, nullable=False, default=1)
+    caption = Column(String(500), default="")
+    width = Column(Integer, default=0)
+    height = Column(Integer, default=0)
+    image_path = Column(String(1000), default="")
+    ocr_text = Column(Text, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    paper = relationship("PaperAnalysis", back_populates="figures_rel")
+
+    __table_args__ = (
+        Index("ix_paper_figure_paper", "paper_id"),
+        Index("ix_paper_figure_chat", "chat_id"),
     )
 
 

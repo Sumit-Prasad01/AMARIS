@@ -16,13 +16,15 @@ from typing import Optional
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.research_intelligence_system.constants import BASE_DIR
 from src.research_intelligence_system.database.chat_repository import update_chat_title
 from src.research_intelligence_system.database.models import PaperAnalysis
 from src.research_intelligence_system.database.paper_repository import (
+    save_paper_figures,
     save_paper_tables,
     save_references_raw,
 )
-from src.research_intelligence_system.rag.pdf_parser import parse_pdf_structured
+from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
 from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
 from src.research_intelligence_system.rag.vector_store import (
     async_add_documents,
@@ -127,13 +129,18 @@ async def ingest_pdf(
 
         display_name = source_filename or clean_display_filename(os.path.basename(pdf_path))
 
-        # ── parse + chunk with paper_id, page, tables, and references_raw ──
-        chunks, tables, references_raw = await parse_pdf_structured(
+        # ── parse + chunk with layout, tables, figures, and references_raw ──
+        figures_dir = os.path.join(BASE_DIR, str(chat_id), "figures", str(paper_id))
+        chunks, parsed_doc = await parse_pdf_document(
             pdf_path,
             chat_id=chat_id,
             paper_id=paper_id,
             source_filename=display_name,
+            figures_dir=figures_dir,
         )
+        tables = parsed_doc.tables
+        figures = parsed_doc.figures
+        references_raw = parsed_doc.references_raw
         if not chunks:
             raise CustomException("No chunks produced from PDF.")
 
@@ -142,9 +149,12 @@ async def ingest_pdf(
                 await save_references_raw(db, paper_id, references_raw)
             if tables:
                 await save_paper_tables(db, paper_id, chat_id, tables)
+            if figures:
+                await save_paper_figures(db, paper_id, chat_id, figures)
 
         logger.info(
-            f"[INGEST] {len(chunks)} chunks, {len(tables)} tables (paper_id={paper_id}) → storing …"
+            f"[INGEST] {len(chunks)} chunks, {len(tables)} tables, {len(figures)} figures "
+            f"(parser={parsed_doc.parser_name}, paper_id={paper_id}) → storing …"
         )
 
         # ── store in Qdrant ─────────────────────────────────────────────────

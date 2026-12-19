@@ -16,6 +16,7 @@ from src.research_intelligence_system.database.models import (
     LiteratureReview,
     PaperAnalysis,
     PaperComparison,
+    PaperFigure,
     PaperTable,
 )
 from src.research_intelligence_system.utils.logger import get_logger
@@ -194,6 +195,55 @@ async def get_paper_tables(db: AsyncSession, paper_id: str) -> List[PaperTable]:
         select(PaperTable)
         .where(PaperTable.paper_id == uuid.UUID(paper_id))
         .order_by(PaperTable.page.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def save_paper_figures(
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str,
+    figures: list,
+) -> None:
+    """Idempotently store extracted PDF figures/images for a paper."""
+    pid = uuid.UUID(paper_id)
+    cid = uuid.UUID(chat_id)
+    await db.execute(delete(PaperFigure).where(PaperFigure.paper_id == pid))
+    for fig in figures:
+        if isinstance(fig, dict):
+            page = int(fig.get("page", 0))
+            caption = str(fig.get("caption") or "")
+            width = int(fig.get("width") or 0)
+            height = int(fig.get("height") or 0)
+            image_path = str(fig.get("image_path") or "")
+            ocr_text = str(fig.get("ocr_text") or "")
+        else:
+            page = int(getattr(fig, "page", 0))
+            caption = str(getattr(fig, "caption", "") or "")
+            width = int(getattr(fig, "width", 0) or 0)
+            height = int(getattr(fig, "height", 0) or 0)
+            image_path = str(getattr(fig, "image_path", "") or "")
+            ocr_text = str(getattr(fig, "ocr_text", "") or "")
+        db.add(
+            PaperFigure(
+                paper_id=pid,
+                chat_id=cid,
+                page=page + 1 if page >= 0 else 1,
+                caption=caption[:500],
+                width=width,
+                height=height,
+                image_path=image_path[:1000],
+                ocr_text=ocr_text,
+            )
+        )
+    await db.commit()
+
+
+async def get_paper_figures(db: AsyncSession, paper_id: str) -> List[PaperFigure]:
+    result = await db.execute(
+        select(PaperFigure)
+        .where(PaperFigure.paper_id == uuid.UUID(paper_id))
+        .order_by(PaperFigure.page.asc())
     )
     return list(result.scalars().all())
 

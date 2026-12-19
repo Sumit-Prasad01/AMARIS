@@ -15,6 +15,7 @@ dependencies = [
     "arxiv>=2.1.0",
     "asyncpg>=0.30.0",
     "bcrypt==4.0.1",
+    "docling>=2.0.0",
     "fastapi>=0.115.0",
     "huggingface_hub>=0.26.0",
     "langchain>=0.3.0",

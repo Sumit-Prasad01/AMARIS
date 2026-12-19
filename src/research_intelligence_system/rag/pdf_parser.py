@@ -22,7 +22,9 @@ from src.research_intelligence_system.constants import (
 )
 from src.research_intelligence_system.rag.pdf_backends import (
     ParsedDocument,
+    ParsedFigure,
     ParsedTable,
+    PyMuPDFParser,
     get_pdf_parser,
 )
 from src.research_intelligence_system.utils.custom_exception import CustomException
@@ -216,20 +218,43 @@ def _clean_preserve_raw(text: str) -> str:
     return _MULTI_WS_RE.sub(" ", text).strip()
 
 
-async def parse_pdf_structured(
+def _persist_figure_images(figures: List[ParsedFigure], figures_dir: Optional[str]) -> None:
+    if not figures_dir:
+        return
+    os.makedirs(figures_dir, exist_ok=True)
+    for idx, fig in enumerate(figures):
+        if not fig.image_bytes:
+            continue
+        out_path = os.path.join(figures_dir, f"p{fig.page + 1}_fig{idx}.png")
+        with open(out_path, "wb") as fh:
+            fh.write(fig.image_bytes)
+        fig.image_path = out_path
+
+
+async def parse_pdf_document(
     pdf_path: str,
     chat_id: Optional[str] = None,
     paper_id: Optional[str] = None,
     source_filename: Optional[str] = None,
     backend: Optional[str] = None,
-) -> Tuple[List[Document], List[ParsedTable], str]:
-    """Parse PDF via configured backend into text+table chunks, tables, and references_raw."""
+    figures_dir: Optional[str] = None,
+) -> Tuple[List[Document], ParsedDocument]:
+    """Parse PDF into chunks (text + table + figure captions) and full ParsedDocument."""
     if not os.path.exists(pdf_path):
         raise CustomException(f"File not found: {pdf_path}")
 
     loop = asyncio.get_running_loop()
     parser = get_pdf_parser(backend)
-    parsed_doc: ParsedDocument = await loop.run_in_executor(_POOL, parser.parse, pdf_path)
+    try:
+        parsed_doc: ParsedDocument = await loop.run_in_executor(_POOL, parser.parse, pdf_path)
+    except Exception as exc:
+        if getattr(parser, "name", "") == "docling":
+            logger.warning(
+                f"[PDF PARSER] Docling failed ({exc}); falling back to PyMuPDF for {pdf_path}"
+            )
+            parsed_doc = await loop.run_in_executor(_POOL, PyMuPDFParser().parse, pdf_path)
+        else:
+            raise
 
     if not parsed_doc.pages:
         raise CustomException("No content extracted from PDF.")
@@ -238,8 +263,12 @@ async def parse_pdf_structured(
             f"PDF has {len(parsed_doc.pages)} pages, exceeding limit of {MAX_PDF_PAGES}."
         )
 
+    if figures_dir and parsed_doc.figures:
+        await loop.run_in_executor(_POOL, _persist_figure_images, parsed_doc.figures, figures_dir)
+
     text_docs: List[Document] = []
     table_chunks: List[Document] = []
+    figure_chunks: List[Document] = []
     pid_prefix = str(paper_id) if paper_id else "paper"
 
     for p in parsed_doc.pages:
@@ -299,6 +328,34 @@ async def parse_pdf_structured(
                 )
             )
 
+    for f_idx, fig in enumerate(parsed_doc.figures):
+        fig_text = " ".join(x for x in (fig.caption, fig.ocr_text) if x).strip()
+        if not fig_text:
+            continue
+        page_num = int(fig.page) + 1
+        fmeta: Dict = {
+            "type": "figure",
+            "section": "body",
+            "caption": fig.caption,
+            "page": int(fig.page),
+            "page_number": page_num,
+            "chunk_id": f"{pid_prefix}:p{page_num}:f{f_idx}",
+            "image_path": fig.image_path,
+            "parser": parsed_doc.parser_name,
+        }
+        if chat_id:
+            fmeta["chat_id"] = chat_id
+        if paper_id:
+            fmeta["paper_id"] = str(paper_id)
+        if source_filename:
+            fmeta["source_filename"] = source_filename
+        figure_chunks.append(
+            Document(
+                page_content=sanitize_untrusted_text(fig_text, source="pdf_figure"),
+                metadata=fmeta,
+            )
+        )
+
     text_chunks = (
         await create_text_chunks(
             text_docs,
@@ -309,13 +366,31 @@ async def parse_pdf_structured(
         if text_docs
         else []
     )
-    all_chunks = text_chunks + table_chunks
+    all_chunks = text_chunks + table_chunks + figure_chunks
     logger.info(
         f"[PDF STRUCTURED] parser={parsed_doc.parser_name} "
         f"text_chunks={len(text_chunks)} table_chunks={len(table_chunks)} "
-        f"refs_chars={len(parsed_doc.references_raw)}"
+        f"figure_chunks={len(figure_chunks)} refs_chars={len(parsed_doc.references_raw)}"
     )
-    return all_chunks, parsed_doc.tables, parsed_doc.references_raw
+    return all_chunks, parsed_doc
+
+
+async def parse_pdf_structured(
+    pdf_path: str,
+    chat_id: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    source_filename: Optional[str] = None,
+    backend: Optional[str] = None,
+) -> Tuple[List[Document], List[ParsedTable], str]:
+    """Backward-compatible wrapper returning `(chunks, tables, references_raw)`."""
+    chunks, parsed_doc = await parse_pdf_document(
+        pdf_path,
+        chat_id=chat_id,
+        paper_id=paper_id,
+        source_filename=source_filename,
+        backend=backend,
+    )
+    return chunks, parsed_doc.tables, parsed_doc.references_raw
 
 
 async def parse_pdf(

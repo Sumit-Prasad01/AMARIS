@@ -185,7 +185,7 @@ The API lifespan calls `init_db()` (creating any missing tables for first-run co
 
 | Stage | Component | Output / persistence |
 | --- | --- | --- |
-| 1 | `parse_pdf_structured` | Pluggable `PDF_PARSER` (`pymupdf` default CPU/0 MB VRAM backend or `legacy` PyPDFLoader): two-column layout ordering, font-size headings, separate `type=table` chunks persisted in `paper_tables`, and `references_raw` excluded from embeddings. |
+| 1 | `parse_pdf_document` | Pluggable `PDF_PARSER` (`docling` default with CPU/OCR/TableFormer + automatic fallback to `pymupdf`, or `legacy` PyPDFLoader): layout ordering, font-size headings, separate `type=table` chunks (`paper_tables`), extracted figure PNGs + caption chunks (`paper_figures`), and `references_raw` excluded from embeddings. |
 | 2 | `ExtractionAgent` | Structured entities and metadata in `PaperAnalysis.entities`. |
 | 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
 | 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |
@@ -225,6 +225,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `GET` | `/chats/{chat_id}/graph/evolution` | Return the `GraphSnapshot` evolution curve and aggregate velocity stats. |
 | `GET` | `/chats/{chat_id}/graph/persistent-gaps` | Return gaps persisting across snapshots (`?min_appearances=2`) with evidence scores and supporting papers. |
 | `GET` | `/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` | Render an authenticated 1-indexed PDF page PNG via PyMuPDF with optional `?highlight=` text highlighting. |
+| `GET` | `/chats/{chat_id}/papers/{paper_id}/figures/{figure_id}.png` | Serve an authenticated extracted embedded figure PNG for the paper. |
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer with inline `[n]` citations and `sources`. |
 | `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer emitting a final `sources` JSON event before `[DONE]`. |
 | `GET` | `/health/live` | Liveness probe (confirms the API process is up). |

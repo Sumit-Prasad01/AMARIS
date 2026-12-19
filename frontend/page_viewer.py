@@ -37,6 +37,30 @@ def fetch_page_png(
     return None
 
 
+@st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
+def fetch_figure_png(
+    _backend_url: str,
+    _headers: Dict[str, str],
+    chat_id: str,
+    paper_id: str,
+    figure_id: str,
+) -> Optional[bytes]:
+    """Fetch an extracted paper figure PNG from backend and cache across reruns."""
+    if not chat_id or not paper_id or not figure_id:
+        return None
+    try:
+        resp = _SESSION.get(
+            f"{_backend_url}/chats/{chat_id}/papers/{paper_id}/figures/{figure_id}.png",
+            headers=_headers,
+            timeout=15,
+        )
+        if resp.status_code == 200 and resp.content:
+            return resp.content
+    except Exception:
+        return None
+    return None
+
+
 def render_view_page_button(
     backend_url: str,
     headers: Dict[str, str],
