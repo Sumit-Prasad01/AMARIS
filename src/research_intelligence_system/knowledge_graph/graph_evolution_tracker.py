@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -215,6 +215,8 @@ class GraphEvolutionTracker:
                     "key": _gap_key(g),
                     "text": g.get("gap", str(g)) if isinstance(g, dict) else str(g),
                     "novelty": g.get("novelty_score", 0.0) if isinstance(g, dict) else 0.0,
+                    "evidence_score": (g.get("evidence_score") if isinstance(g, dict) else None),
+                    "paper_id": str(paper_id),
                 }
                 for g in gaps[:20]
             ],
@@ -261,69 +263,104 @@ class GraphEvolutionTracker:
     # ── Analysis functions (used by API endpoint + Figure 7) ──────────────────
 
     @staticmethod
-    def get_evolution_curve(snapshots: List[Any]) -> List[Dict]:
+    def get_evolution_curve(
+        snapshots: List[Any],
+        paper_names: Optional[Dict[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Convert snapshot list into a time series suitable for charting.
         Each point represents one paper's contribution to the graph.
 
         Used for Figure 7: gap closure rate and research velocity over time.
         """
-        return [
-            {
-                "order": s.snapshot_order,
-                "year": s.paper_year or 0,
-                "nodes": s.node_count,
-                "edges": s.edge_count,
-                "gaps": s.gap_count,
-                "node_delta": s.node_delta,
-                "edge_delta": s.edge_delta,
-                "gaps_closed": s.gaps_closed,
-                "gaps_opened": s.gaps_opened,
-                "closure_rate": s.closure_rate,
-                "velocity": s.velocity,
-            }
-            for s in snapshots
-        ]
+        names = paper_names or {}
+        curve: List[Dict[str, Any]] = []
+        for s in snapshots:
+            pid = str(s.paper_id) if getattr(s, "paper_id", None) else None
+            label = names.get(pid, "") if pid else ""
+            if not label:
+                label = f"Paper {s.snapshot_order}"
+            curve.append(
+                {
+                    "order": s.snapshot_order,
+                    "year": s.paper_year or 0,
+                    "paper_id": pid,
+                    "paper_label": label,
+                    "nodes": s.node_count,
+                    "edges": s.edge_count,
+                    "gaps": s.gap_count,
+                    "node_delta": s.node_delta,
+                    "edge_delta": s.edge_delta,
+                    "gaps_closed": s.gaps_closed,
+                    "gaps_opened": s.gaps_opened,
+                    "closure_rate": s.closure_rate,
+                    "velocity": s.velocity,
+                }
+            )
+        return curve
 
     @staticmethod
     def get_persistent_gaps(
         snapshots: List[Any],
         min_appearances: int = 2,
-    ) -> List[Dict]:
+        paper_names: Optional[Dict[str, str]] = None,
+    ) -> List[Dict[str, Any]]:
         """
-        Identify gaps that appear across multiple consecutive snapshots.
+        Identify gaps that appear across multiple snapshots without being closed.
 
-        Definition 6: A gap is PERSISTENT if its key appears in
-        ≥ min_appearances snapshots without being closed.
-
-        These are the most important unexplored research directions —
-        the field has repeatedly "seen" them but not addressed them.
-
-        Returns list sorted by persistence count descending.
+        Returns list sorted by persistence count descending, enriched with
+        evidence/novelty scores and supporting paper labels when recorded.
         """
-        # Count how many snapshots each gap key appears in
+        names = paper_names or {}
         gap_appearance_count: Dict[str, int] = {}
         gap_text_map: Dict[str, str] = {}
+        gap_evidence_scores: Dict[str, List[float]] = {}
+        gap_novelty_scores: Dict[str, List[float]] = {}
+        gap_papers: Dict[str, List[str]] = {}
 
         for snap in snapshots:
             data = snap.snapshot_data or {}
+            snap_pid = str(snap.paper_id) if getattr(snap, "paper_id", None) else ""
+            seen_in_snap: set[str] = set()
             for gd in data.get("gaps_detail", []):
                 key = gd.get("key", "")
                 text = gd.get("text", key)
-                if key:
-                    gap_appearance_count[key] = gap_appearance_count.get(key, 0) + 1
-                    gap_text_map[key] = text
+                if not key or key in seen_in_snap:
+                    continue
+                seen_in_snap.add(key)
+                gap_appearance_count[key] = gap_appearance_count.get(key, 0) + 1
+                gap_text_map[key] = text
 
-        # Filter to persistent gaps
-        persistent = [
-            {
-                "gap": gap_text_map.get(key, key),
-                "appearances": count,
-                "persistence": f"Seen in {count}/{len(snapshots)} papers",
-            }
-            for key, count in gap_appearance_count.items()
-            if count >= min_appearances
-        ]
+                ev = gd.get("evidence_score")
+                if isinstance(ev, (int, float)):
+                    gap_evidence_scores.setdefault(key, []).append(float(ev))
+                nov = gd.get("novelty")
+                if isinstance(nov, (int, float)):
+                    gap_novelty_scores.setdefault(key, []).append(float(nov))
+
+                raw_pid = str(gd.get("paper_id") or snap_pid)
+                if raw_pid:
+                    paper_label = names.get(raw_pid, raw_pid)
+                    plist = gap_papers.setdefault(key, [])
+                    if paper_label not in plist:
+                        plist.append(paper_label)
+
+        persistent: List[Dict[str, Any]] = []
+        for key, count in gap_appearance_count.items():
+            if count < min_appearances:
+                continue
+            ev_list = gap_evidence_scores.get(key, [])
+            nov_list = gap_novelty_scores.get(key, [])
+            persistent.append(
+                {
+                    "gap": gap_text_map.get(key, key),
+                    "appearances": count,
+                    "persistence": f"Seen in {count}/{len(snapshots)} papers",
+                    "evidence_score": round(sum(ev_list) / len(ev_list), 4) if ev_list else None,
+                    "novelty_score": round(sum(nov_list) / len(nov_list), 2) if nov_list else None,
+                    "supporting_papers": gap_papers.get(key, []),
+                }
+            )
 
         return sorted(persistent, key=lambda x: x["appearances"], reverse=True)
 

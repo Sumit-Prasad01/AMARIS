@@ -8,22 +8,32 @@ from __future__ import annotations
 import html
 import json
 import re
+import sys
 import time
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-import requests
-import sseclient
-import streamlit as st
+_ROOT = str(Path(__file__).resolve().parent.parent)
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 
-from src.research_intelligence_system.config.settings import settings
-from src.research_intelligence_system.constants import LLM_OPTIONS, MAX_POLLS, POLL_INTERVAL
+import requests  # noqa: E402
+import sseclient  # noqa: E402
+import streamlit as st  # noqa: E402
 
-from frontend.styles import GLOBAL_CSS, THINKING_HTML
-from frontend.analysis_ui import render_analysis
-from frontend.auth_ui import render_login_page
-from frontend.export_ui import clean_paper_name
-from frontend.page_viewer import render_view_page_button
-from frontend.sidebar_ui import render_sidebar
+from src.research_intelligence_system.config.settings import settings  # noqa: E402
+from src.research_intelligence_system.constants import (  # noqa: E402
+    LLM_OPTIONS,
+    MAX_POLLS,
+    POLL_INTERVAL,
+)
+
+from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
+from frontend.analysis_ui import render_analysis  # noqa: E402
+from frontend.auth_ui import render_login_page  # noqa: E402
+from frontend.export_ui import clean_paper_name  # noqa: E402
+from frontend.page_viewer import render_view_page_button  # noqa: E402
+from frontend.sidebar_ui import render_sidebar  # noqa: E402
 
 BACKEND = settings.BACKEND_ORIGIN_URL
 

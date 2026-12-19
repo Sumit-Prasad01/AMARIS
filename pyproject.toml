@@ -27,6 +27,7 @@ dependencies = [
     "neo4j>=5.26.0",
     "pandas>=2.2.0",
     "passlib[bcrypt]>=1.7.4",
+    "plotly>=5.24.0",
     "pydantic[email]>=2.9.0",
     "pydantic-settings>=2.6.0",
     "pymupdf>=1.24.0",

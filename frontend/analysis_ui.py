@@ -10,6 +10,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from frontend.export_ui import clean_paper_name, render_export_button
+from frontend.graph_ui import render_gap_evolution_tab, render_knowledge_graph_tab
 from frontend.page_viewer import render_view_page_button
 
 _RELATION_COLORS = {
@@ -131,6 +132,34 @@ def render_analysis(
     if not papers:
         return
 
+    tab_overview, tab_graph, tab_evolution = st.tabs(
+        ["📄 Analysis & Synthesis", "🕸️ Knowledge Graph", "📈 Gap Evolution"]
+    )
+
+    with tab_graph:
+        if backend_url and headers and chat_id:
+            render_knowledge_graph_tab(backend_url, headers, chat_id, papers)
+        else:
+            _render_knowledge_graph(papers=papers)
+
+    with tab_evolution:
+        if backend_url and headers and chat_id:
+            render_gap_evolution_tab(backend_url, headers, chat_id)
+        else:
+            st.info("Connect to the backend API to view graph evolution charts.")
+
+    with tab_overview:
+        # ── Per-paper sections ────────────────────────────────────────────────
+        _render_overview_tab(analysis, papers, backend_url, headers, chat_id)
+
+
+def _render_overview_tab(
+    analysis: Dict,
+    papers: List[Dict],
+    backend_url: str,
+    headers: Optional[Dict[str, str]],
+    chat_id: str,
+) -> None:
     # ── Per-paper sections ────────────────────────────────────────────────────
     for p_idx, paper in enumerate(papers):
         fname = paper.get("filename", "Paper")
@@ -328,10 +357,6 @@ def render_analysis(
                         f"</div>",
                         unsafe_allow_html=True,
                     )
-
-    # ── Cross-paper: Knowledge Graph ──────────────────────────────────────────
-    with st.expander("🕸️ Knowledge Graph"):
-        _render_knowledge_graph(papers=papers)
 
     # Cross-paper gaps (only shown for multi-paper chats)
     cross = analysis.get("cross_paper_gaps", {})

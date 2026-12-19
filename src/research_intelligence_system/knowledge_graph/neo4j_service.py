@@ -149,6 +149,8 @@ class Neo4jService:
                     relation = sanitize_cypher_relation(str(t.get("relation", "RELATED_TO")))
                     obj = str(t.get("object", "")).strip()
                     confidence = float(t.get("confidence", 1.0))
+                    raw_faith = t.get("faithfulness_score")
+                    faithfulness_score = float(raw_faith) if raw_faith is not None else None
 
                     if not subject or not obj:
                         continue
@@ -160,13 +162,15 @@ class Neo4jService:
                             MERGE (o {{name: $obj,     chat_id: $chat_id}})
                             MERGE (s)-[r:{relation}]->(o)
                             SET r.confidence = $confidence,
-                                r.paper_id   = $paper_id
+                                r.paper_id   = $paper_id,
+                                r.faithfulness_score = $faithfulness_score
                             """,
                             subject=subject,
                             obj=obj,
                             chat_id=chat_id,
                             confidence=confidence,
                             paper_id=paper_id,
+                            faithfulness_score=faithfulness_score,
                         )
                     except Exception as e:
                         logger.warning(f"[NEO4J] batch triple failed: {e}")
@@ -212,6 +216,135 @@ class Neo4jService:
             if t.get("source") and t.get("target")
         ]
         return "\n".join(lines[:30])
+
+    def get_chat_graph(
+        self,
+        chat_id: str,
+        paper_id: Optional[str] = None,
+        min_confidence: Optional[float] = None,
+        limit: int = 300,
+    ) -> Dict[str, Any]:
+        """Return chat-scoped nodes and edges with optional paper/confidence filters and node cap."""
+        safe_limit = max(1, min(int(limit), 1000))
+        node_where = ["n.chat_id = $chat_id"]
+        edge_where = ["s.chat_id = $chat_id", "o.chat_id = $chat_id"]
+        params: Dict[str, Any] = {"chat_id": str(chat_id), "limit": safe_limit}
+
+        if paper_id:
+            params["paper_id"] = str(paper_id)
+            node_where.append("n.paper_id = $paper_id")
+            edge_where.append("(r.paper_id = $paper_id OR s.paper_id = $paper_id)")
+        if min_confidence is not None:
+            params["min_confidence"] = float(min_confidence)
+            edge_where.append("coalesce(r.confidence, 1.0) >= $min_confidence")
+
+        node_filter_sql = " AND ".join(node_where)
+        edge_filter_sql = " AND ".join(edge_where)
+
+        count_rows = self._run(
+            f"MATCH (n) WHERE {node_filter_sql} RETURN count(n) AS total",
+            **params,
+        )
+        total_nodes = int(count_rows[0]["total"]) if count_rows else 0
+        if total_nodes == 0:
+            return {
+                "nodes": [],
+                "edges": [],
+                "total_nodes": 0,
+                "total_edges": 0,
+                "truncated": False,
+                "limit": safe_limit,
+            }
+
+        node_rows = self._run(
+            f"""
+            MATCH (n)
+            WHERE {node_filter_sql}
+            RETURN
+                elementId(n) AS id,
+                coalesce(n.name, n.filename, n.paper_id, 'Unknown') AS name,
+                labels(n) AS labels,
+                n.paper_id AS paper_id,
+                n.filename AS filename
+            ORDER BY CASE WHEN 'Paper' IN labels(n) THEN 0 ELSE 1 END, name ASC
+            LIMIT $limit
+            """,
+            **params,
+        )
+
+        nodes: List[Dict[str, Any]] = []
+        allowed_ids: List[str] = []
+        for row in node_rows:
+            labels = row.get("labels") or []
+            node_type = next((lbl for lbl in labels if lbl in _ALLOWED_NODE_LABELS), "Entity")
+            nid = str(row["id"])
+            allowed_ids.append(nid)
+            nodes.append(
+                {
+                    "id": nid,
+                    "name": str(row.get("name") or "Unknown"),
+                    "type": node_type,
+                    "paper_id": str(row["paper_id"]) if row.get("paper_id") else None,
+                    "filename": str(row["filename"]) if row.get("filename") else None,
+                }
+            )
+
+        edge_cap = min(safe_limit * 4, 2500)
+        edge_params = {**params, "node_ids": allowed_ids, "edge_limit": edge_cap}
+        edge_count_rows = self._run(
+            f"""
+            MATCH (s)-[r]->(o)
+            WHERE {edge_filter_sql}
+              AND elementId(s) IN $node_ids
+              AND elementId(o) IN $node_ids
+            RETURN count(r) AS total
+            """,
+            **edge_params,
+        )
+        total_edges = int(edge_count_rows[0]["total"]) if edge_count_rows else 0
+
+        edge_rows = self._run(
+            f"""
+            MATCH (s)-[r]->(o)
+            WHERE {edge_filter_sql}
+              AND elementId(s) IN $node_ids
+              AND elementId(o) IN $node_ids
+            RETURN
+                elementId(s) AS source,
+                elementId(o) AS target,
+                type(r) AS relation,
+                r.paper_id AS paper_id,
+                coalesce(r.confidence, 1.0) AS confidence,
+                r.faithfulness_score AS faithfulness_score
+            ORDER BY confidence DESC
+            LIMIT $edge_limit
+            """,
+            **edge_params,
+        )
+
+        edges: List[Dict[str, Any]] = []
+        for row in edge_rows:
+            raw_conf = row.get("confidence")
+            raw_faith = row.get("faithfulness_score")
+            edges.append(
+                {
+                    "source": str(row["source"]),
+                    "target": str(row["target"]),
+                    "relation": str(row.get("relation") or "RELATED_TO"),
+                    "paper_id": str(row["paper_id"]) if row.get("paper_id") else None,
+                    "confidence": float(raw_conf) if raw_conf is not None else 1.0,
+                    "faithfulness_score": float(raw_faith) if raw_faith is not None else None,
+                }
+            )
+
+        return {
+            "nodes": nodes,
+            "edges": edges,
+            "total_nodes": total_nodes,
+            "total_edges": total_edges,
+            "truncated": total_nodes > len(nodes) or total_edges > len(edges),
+            "limit": safe_limit,
+        }
 
     # ── Query: gap detection ──────────────────────────────────────────────────
     def get_nodes_by_type(self, chat_id: str, label: str) -> List[str]:

@@ -186,7 +186,7 @@ Neo4j node identity uses `chat_id` as a namespace. `Paper` is unique on `paper_i
 
 The triple extractor prioritizes result, methodology, abstract, conclusion, and introduction text, strips common LaTeX/formula patterns, rejects invalid relations/pure numeric/math entities, sorts `ACHIEVES` triples first, and caps its requested output at 25. The gap agent combines graph queries with LLM contextualization, so the final gap prose remains generative even when its candidate missing relationships are graph-derived.
 
-`GraphEvolutionTracker` saves a `GraphSnapshot` after each processed paper: node/edge counts and deltas, current gaps, gaps opened/closed, closure rate, velocity, and serialized gap keys. It can derive a chartable evolution curve, persistent gaps, and aggregate velocity statistics. No API route exposes these tracker methods in the current router set.
+`GraphEvolutionTracker` saves a `GraphSnapshot` after each processed paper: node/edge counts and deltas, current gaps, gaps opened/closed, closure rate, velocity, and serialized gap keys (including `evidence_score` and `paper_id`). These snapshots and the Neo4j graph are exposed through `/api/v1/chats/{chat_id}/graph`, `/api/v1/chats/{chat_id}/graph/evolution`, and `/api/v1/chats/{chat_id}/graph/persistent-gaps` (`api/graph_router.py`), rendered in Streamlit via the **Knowledge Graph** (PyVis with type/paper/relation/confidence filters, node-neighbor search highlighting, and node cap pagination) and **Gap Evolution** (Plotly charts and persistent-gaps table) tabs.
 
 ## 8. Hybrid GraphRAG QA
 

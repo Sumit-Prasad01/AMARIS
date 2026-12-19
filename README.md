@@ -221,6 +221,9 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `POST` | `/chats/{chat_id}/analysis/cancel` | Request cooperative cancellation between stages for an active analysis job. |
 | `GET` | `/chats/{chat_id}/analysis-status` | Read durable analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
 | `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper (`summary_sentence_support` included) and cross-paper outputs. |
+| `GET` | `/chats/{chat_id}/graph` | Return chat-scoped Neo4j nodes and edges with optional `paper_id`, `min_confidence`, and `limit` filters. |
+| `GET` | `/chats/{chat_id}/graph/evolution` | Return the `GraphSnapshot` evolution curve and aggregate velocity stats. |
+| `GET` | `/chats/{chat_id}/graph/persistent-gaps` | Return gaps persisting across snapshots (`?min_appearances=2`) with evidence scores and supporting papers. |
 | `GET` | `/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` | Render an authenticated 1-indexed PDF page PNG via PyMuPDF with optional `?highlight=` text highlighting. |
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer with inline `[n]` citations and `sources`. |
 | `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer emitting a final `sources` JSON event before `[DONE]`. |
