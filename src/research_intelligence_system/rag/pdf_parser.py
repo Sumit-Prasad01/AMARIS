@@ -20,6 +20,11 @@ from src.research_intelligence_system.constants import (
     MIN_CHUNK_CHARS,
     MIN_PAGE_CHARS,
 )
+from src.research_intelligence_system.rag.pdf_backends import (
+    ParsedDocument,
+    ParsedTable,
+    get_pdf_parser,
+)
 from src.research_intelligence_system.utils.custom_exception import CustomException
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.prompt_guard import sanitize_untrusted_text
@@ -202,6 +207,115 @@ async def create_text_chunks(
 
     logger.info(f"[CHUNKING] {len(chunks)} chunks generated")
     return chunks
+
+
+def _clean_preserve_raw(text: str) -> str:
+    if not text:
+        return ""
+    text = sanitize_untrusted_text(text, source="pdf_chunk")
+    return _MULTI_WS_RE.sub(" ", text).strip()
+
+
+async def parse_pdf_structured(
+    pdf_path: str,
+    chat_id: Optional[str] = None,
+    paper_id: Optional[str] = None,
+    source_filename: Optional[str] = None,
+    backend: Optional[str] = None,
+) -> Tuple[List[Document], List[ParsedTable], str]:
+    """Parse PDF via configured backend into text+table chunks, tables, and references_raw."""
+    if not os.path.exists(pdf_path):
+        raise CustomException(f"File not found: {pdf_path}")
+
+    loop = asyncio.get_running_loop()
+    parser = get_pdf_parser(backend)
+    parsed_doc: ParsedDocument = await loop.run_in_executor(_POOL, parser.parse, pdf_path)
+
+    if not parsed_doc.pages:
+        raise CustomException("No content extracted from PDF.")
+    if len(parsed_doc.pages) > MAX_PDF_PAGES:
+        raise CustomException(
+            f"PDF has {len(parsed_doc.pages)} pages, exceeding limit of {MAX_PDF_PAGES}."
+        )
+
+    text_docs: List[Document] = []
+    table_chunks: List[Document] = []
+    pid_prefix = str(paper_id) if paper_id else "paper"
+
+    for p in parsed_doc.pages:
+        section_buffers: Dict[str, List[str]] = {}
+        section_raw_buffers: Dict[str, List[str]] = {}
+        for blk in p.blocks:
+            if blk.block_type == "reference":
+                continue
+            if blk.block_type == "table":
+                table_idx = len(table_chunks)
+                page_num = int(p.page) + 1
+                meta: Dict = {
+                    "type": "table",
+                    "section": blk.section or "results",
+                    "caption": blk.caption,
+                    "page": int(p.page),
+                    "page_number": page_num,
+                    "chunk_id": f"{pid_prefix}:p{page_num}:t{table_idx}",
+                    "char_count": len(blk.text),
+                    "parser": parsed_doc.parser_name,
+                }
+                if chat_id:
+                    meta["chat_id"] = chat_id
+                if paper_id:
+                    meta["paper_id"] = str(paper_id)
+                if source_filename:
+                    meta["source_filename"] = source_filename
+                table_chunks.append(
+                    Document(
+                        page_content=sanitize_untrusted_text(blk.text, source="pdf_table"),
+                        metadata=meta,
+                    )
+                )
+                continue
+
+            cleaned = _clean_preserve_raw(blk.text)
+            if not cleaned:
+                continue
+            sec = blk.section or "body"
+            section_buffers.setdefault(sec, []).append(cleaned)
+            section_raw_buffers.setdefault(sec, []).append(blk.raw_text or blk.text)
+
+        for sec, parts in section_buffers.items():
+            combined = " ".join(parts).strip()
+            if len(combined) < MIN_PAGE_CHARS:
+                continue
+            text_docs.append(
+                Document(
+                    page_content=combined,
+                    metadata={
+                        "page": int(p.page),
+                        "section": sec,
+                        "type": "text",
+                        "parser": parsed_doc.parser_name,
+                        "raw_text": " ".join(section_raw_buffers[sec])[:1000],
+                    },
+                )
+            )
+
+    text_chunks = (
+        await create_text_chunks(
+            text_docs,
+            chat_id=chat_id,
+            paper_id=paper_id,
+            source_filename=source_filename,
+        )
+        if text_docs
+        else []
+    )
+    all_chunks = text_chunks + table_chunks
+    logger.info(
+        f"[PDF STRUCTURED] parser={parsed_doc.parser_name} "
+        f"text_chunks={len(text_chunks)} table_chunks={len(table_chunks)} "
+        f"refs_chars={len(parsed_doc.references_raw)}"
+    )
+    return all_chunks, parsed_doc.tables, parsed_doc.references_raw
 
 
 async def parse_pdf(

@@ -217,7 +217,10 @@ async def _fetch_sections_and_chunks(
         section = meta.get("section", "body")
         content = payload.get("page_content", "")
         if content:
-            sections.setdefault(section, []).append(content)
+            if meta.get("type") == "table":
+                sections.setdefault("tables", []).append(content)
+            else:
+                sections.setdefault(section, []).append(content)
             page_num = (
                 int(meta["page_number"])
                 if meta.get("page_number") is not None

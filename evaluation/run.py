@@ -151,6 +151,10 @@ async def execute_suite(
             suites_out[name] = await run_summary_eval(mode=mode, limit=limit, seed=seed)
         elif name == "cost":
             suites_out[name] = await run_cost_eval(mode=mode, limit=limit or 2, seed=seed)
+        elif name == "parser":
+            from evaluation.runners.parser_runner import run_parser_eval
+
+            suites_out[name] = await run_parser_eval(mode=mode, limit=limit, seed=seed)
         else:
             raise ValueError(f"Unknown suite: {name}")
 
@@ -191,7 +195,7 @@ def main() -> None:
     parser.add_argument(
         "--suite",
         required=True,
-        choices=["retrieval", "answer", "triples", "summary", "cost", "all"],
+        choices=["retrieval", "answer", "triples", "summary", "cost", "parser", "all"],
         help="Evaluation suite to run.",
     )
     parser.add_argument(

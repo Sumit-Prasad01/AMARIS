@@ -1,0 +1,72 @@
+{
+  "metadata": {
+    "suite": "parser",
+    "mode": "fake",
+    "seed": 42,
+    "git_commit": "2a266d2",
+    "python": "3.12.9",
+    "timestamp_utc": "2026-12-19T16:36:32.557047+00:00",
+    "libraries": {
+      "torch": "2.15.0+cu132",
+      "transformers": "5.27.1",
+      "sentence-transformers": "6.3.0",
+      "langchain-groq": "1.2.1",
+      "pydantic": "2.14.4"
+    },
+    "pdf_count": 3
+  },
+  "metrics": {
+    "legacy": {
+      "avg_parse_ms": 110.4756,
+      "avg_text_chunks": 1.6667,
+      "total_tables": 0.0,
+      "avg_ref_chars": 48.0,
+      "failure_rate": 0.0
+    },
+    "pymupdf": {
+      "avg_parse_ms": 663.4012,
+      "avg_text_chunks": 2.6667,
+      "total_tables": 1.0,
+      "avg_ref_chars": 48.0,
+      "failure_rate": 0.0
+    }
+  },
+  "markdown": "| Backend | Avg ms/PDF | Avg Text Chunks | Tables Extracted | Avg Ref Chars | Fail Rate |\n| --- | --- | --- | --- | --- | --- |\n| legacy | 110.5 | 1.7 | 0 | 48 | 0.0% |\n| pymupdf | 663.4 | 2.7 | 1 | 48 | 0.0% |",
+  "suites": {
+    "parser": {
+      "metadata": {
+        "suite": "parser",
+        "mode": "fake",
+        "seed": 42,
+        "git_commit": "2a266d2",
+        "python": "3.12.9",
+        "timestamp_utc": "2026-12-19T16:36:32.557047+00:00",
+        "libraries": {
+          "torch": "2.15.0+cu132",
+          "transformers": "5.27.1",
+          "sentence-transformers": "6.3.0",
+          "langchain-groq": "1.2.1",
+          "pydantic": "2.14.4"
+        },
+        "pdf_count": 3
+      },
+      "metrics": {
+        "legacy": {
+          "avg_parse_ms": 110.4756,
+          "avg_text_chunks": 1.6667,
+          "total_tables": 0.0,
+          "avg_ref_chars": 48.0,
+          "failure_rate": 0.0
+        },
+        "pymupdf": {
+          "avg_parse_ms": 663.4012,
+          "avg_text_chunks": 2.6667,
+          "total_tables": 1.0,
+          "avg_ref_chars": 48.0,
+          "failure_rate": 0.0
+        }
+      },
+      "markdown": "| Backend | Avg ms/PDF | Avg Text Chunks | Tables Extracted | Avg Ref Chars | Fail Rate |\n| --- | --- | --- | --- | --- | --- |\n| legacy | 110.5 | 1.7 | 0 | 48 | 0.0% |\n| pymupdf | 663.4 | 2.7 | 1 | 48 | 0.0% |"
+    }
+  }
+}

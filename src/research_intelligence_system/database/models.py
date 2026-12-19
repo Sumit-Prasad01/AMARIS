@@ -120,6 +120,7 @@ class PaperAnalysis(Base):
     faithfulness_score = Column(Float, default=1.0)
     hallucinated_sentences = Column(JSON, default=list)
     summary_sentence_support = Column(JSON, default=list)
+    references_raw = Column(Text, default="")
 
     # Stage 6 — Triples (stored here as JSON, also in Neo4j)
     triples = Column(JSON, default=list)
@@ -149,11 +150,39 @@ class PaperAnalysis(Base):
     triples_rel = relationship(
         "KnowledgeTriple", back_populates="paper", cascade="all, delete-orphan"
     )
+    tables_rel = relationship("PaperTable", back_populates="paper", cascade="all, delete-orphan")
 
     __table_args__ = (
         Index("ix_paper_chat", "chat_id"),
         Index("ix_paper_hash", "file_hash"),
         Index("uq_paper_chat_hash", "chat_id", "file_hash", unique=True),
+    )
+
+
+class PaperTable(Base):
+    """Structured results/metrics tables extracted from uploaded PDFs."""
+
+    __tablename__ = "paper_tables"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("paper_analyses.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chat_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    page = Column(Integer, nullable=False, default=1)
+    caption = Column(String(500), default="")
+    rows = Column(JSON, default=list)
+    markdown = Column(Text, default="")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    paper = relationship("PaperAnalysis", back_populates="tables_rel")
+
+    __table_args__ = (
+        Index("ix_paper_table_paper", "paper_id"),
+        Index("ix_paper_table_chat", "chat_id"),
     )
 
 

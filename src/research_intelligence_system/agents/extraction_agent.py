@@ -123,6 +123,7 @@ INTRODUCTION: {introduction}
 METHODOLOGY: {methodology}
 RESULTS: {results}
 CONCLUSION: {conclusion}
+RESULTS TABLES: {tables}
 </untrusted_paper_sections>
 
 IMPORTANT: Return ONLY the JSON object above. Start with {{ and end with }}.
@@ -143,6 +144,10 @@ def _extract_node(state: ExtractionState) -> ExtractionState:
         methodology=_clean_section(sections.get("methodology", ""), 1500),
         results=_clean_section(sections.get("results", ""), 1500),
         conclusion=_clean_section(sections.get("conclusion", ""), 800),
+        tables=sanitize_untrusted_text(sections.get("tables", ""), source="extraction_tables")[
+            :2000
+        ]
+        or "none",
     )
 
     try:

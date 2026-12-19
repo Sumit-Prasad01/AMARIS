@@ -18,7 +18,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.research_intelligence_system.database.chat_repository import update_chat_title
 from src.research_intelligence_system.database.models import PaperAnalysis
-from src.research_intelligence_system.rag.pdf_parser import parse_pdf
+from src.research_intelligence_system.database.paper_repository import (
+    save_paper_tables,
+    save_references_raw,
+)
+from src.research_intelligence_system.rag.pdf_parser import parse_pdf_structured
 from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
 from src.research_intelligence_system.rag.vector_store import (
     async_add_documents,
@@ -123,8 +127,8 @@ async def ingest_pdf(
 
         display_name = source_filename or clean_display_filename(os.path.basename(pdf_path))
 
-        # ── parse + chunk with paper_id and page metadata ───────────────────
-        chunks = await parse_pdf(
+        # ── parse + chunk with paper_id, page, tables, and references_raw ──
+        chunks, tables, references_raw = await parse_pdf_structured(
             pdf_path,
             chat_id=chat_id,
             paper_id=paper_id,
@@ -133,7 +137,15 @@ async def ingest_pdf(
         if not chunks:
             raise CustomException("No chunks produced from PDF.")
 
-        logger.info(f"[INGEST] {len(chunks)} chunks (paper_id={paper_id}) → storing …")
+        if db is not None:
+            if references_raw:
+                await save_references_raw(db, paper_id, references_raw)
+            if tables:
+                await save_paper_tables(db, paper_id, chat_id, tables)
+
+        logger.info(
+            f"[INGEST] {len(chunks)} chunks, {len(tables)} tables (paper_id={paper_id}) → storing …"
+        )
 
         # ── store in Qdrant ─────────────────────────────────────────────────
         await asyncio.gather(

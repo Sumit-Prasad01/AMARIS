@@ -16,6 +16,7 @@ from src.research_intelligence_system.database.models import (
     LiteratureReview,
     PaperAnalysis,
     PaperComparison,
+    PaperTable,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -148,6 +149,53 @@ async def save_gaps(
         future_directions=future_directions,
         novelty_score=novelty_score,
     )
+
+
+async def save_references_raw(db: AsyncSession, paper_id: str, references_raw: str) -> None:
+    await update_paper_analysis(db, paper_id, references_raw=references_raw or "")
+
+
+async def save_paper_tables(
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str,
+    tables: list,
+) -> None:
+    """Idempotently store extracted PDF tables for a paper."""
+    pid = uuid.UUID(paper_id)
+    cid = uuid.UUID(chat_id)
+    await db.execute(delete(PaperTable).where(PaperTable.paper_id == pid))
+    for tbl in tables:
+        if isinstance(tbl, dict):
+            page = int(tbl.get("page", 0))
+            caption = str(tbl.get("caption") or "")
+            rows = list(tbl.get("rows") or [])
+            markdown = str(tbl.get("markdown") or "")
+        else:
+            page = int(getattr(tbl, "page", 0))
+            caption = str(getattr(tbl, "caption", "") or "")
+            rows = list(getattr(tbl, "rows", []) or [])
+            markdown = str(getattr(tbl, "markdown", "") or "")
+        db.add(
+            PaperTable(
+                paper_id=pid,
+                chat_id=cid,
+                page=page + 1 if page >= 0 else 1,
+                caption=caption[:500],
+                rows=rows,
+                markdown=markdown,
+            )
+        )
+    await db.commit()
+
+
+async def get_paper_tables(db: AsyncSession, paper_id: str) -> List[PaperTable]:
+    result = await db.execute(
+        select(PaperTable)
+        .where(PaperTable.paper_id == uuid.UUID(paper_id))
+        .order_by(PaperTable.page.asc())
+    )
+    return list(result.scalars().all())
 
 
 # ── KnowledgeTriple ───────────────────────────────────────────────────────────

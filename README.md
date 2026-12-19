@@ -185,7 +185,7 @@ The API lifespan calls `init_db()` (creating any missing tables for first-run co
 
 | Stage | Component | Output / persistence |
 | --- | --- | --- |
-| 1 | `parse_pdf` | Cleaned PDF pages, heuristic section tags, `chunk_id` + character offsets + page metadata in Qdrant. |
+| 1 | `parse_pdf_structured` | Pluggable `PDF_PARSER` (`pymupdf` default CPU/0 MB VRAM backend or `legacy` PyPDFLoader): two-column layout ordering, font-size headings, separate `type=table` chunks persisted in `paper_tables`, and `references_raw` excluded from embeddings. |
 | 2 | `ExtractionAgent` | Structured entities and metadata in `PaperAnalysis.entities`. |
 | 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
 | 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |

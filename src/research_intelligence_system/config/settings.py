@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     NEO4J_URI: str = "bolt://127.0.0.1:7687"
     NEO4J_USER: str = "neo4j"
     NEO4J_PASSWORD: str = ""
+    PDF_PARSER: str = "pymupdf"  # legacy | pymupdf
 
     @property
     def is_production(self) -> bool:
