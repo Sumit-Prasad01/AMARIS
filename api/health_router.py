@@ -37,7 +37,7 @@ async def _readiness_payload() -> Tuple[bool, Dict[str, Any]]:
         "redis": "ok" if redis_ok else "unreachable",
         "qdrant": "ok" if qdrant_ok else "unreachable",
         "neo4j": "ok" if neo4j_ok else "unreachable",
-        "groq": {"configured": bool(settings.GROQ_API_KEY)},
+        "openrouter": {"configured": bool(settings.OPENROUTER_API_KEY)},
         "tavily": {"configured": bool(settings.TAVILY_API_KEY)},
     }
 

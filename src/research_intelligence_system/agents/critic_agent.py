@@ -6,12 +6,12 @@ Step 4: Hallucination feedback loop — if hallucination_score > 0.3,
         feeds hallucinated sentences back into refine node for targeted correction.
 
 ── THROTTLING ────────────────────────────────────────────────────────────────
-Each LangGraph node calls sync_wait_for_groq() BEFORE llm.invoke() and
-notify_groq_complete() AFTER. This registers every LLM call (up to 4-5 per
+Each LangGraph node calls sync_wait_for_llm() BEFORE llm.invoke() and
+notify_llm_complete() AFTER. This registers every LLM call (up to 4-5 per
 critic pipeline) individually in the token bucket — preventing the ~3000 token
 under-count that caused cascade 429s on all subsequent stages.
 
-The public evaluate() method does NOT call wait_for_groq — the nodes handle it.
+The public evaluate() method does NOT call wait_for_llm — the nodes handle it.
 ─────────────────────────────────────────────────────────────────────────────
 """
 
@@ -21,16 +21,16 @@ import json
 import re
 from typing import Any, Dict, List, Optional, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
 from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
     run_in_context,
 )
 
-from src.research_intelligence_system.core.groq_limiter import (
-    sync_wait_for_groq,
-    notify_groq_complete,
+from src.research_intelligence_system.core.llm_limiter import (
+    sync_wait_for_llm,
+    notify_llm_complete,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -66,8 +66,8 @@ _QUALITY_SCORE_RE = re.compile(r'"quality_score"\s*:\s*([\d.]+)')
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0)
 
 
 def _get_summary_to_evaluate(summaries: Dict[str, str]) -> str:
@@ -213,11 +213,11 @@ def _critic_node(state: CriticState) -> CriticState:
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
-    sync_wait_for_groq(state["llm_id"], "critic")
+    sync_wait_for_llm(state["llm_id"], "critic")
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()  # ← update _last_call to NOW
+        notify_llm_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         raw = response.content.strip()
@@ -257,7 +257,7 @@ def _critic_node(state: CriticState) -> CriticState:
         }
 
     except Exception as e:
-        notify_groq_complete()  # always notify even on failure
+        notify_llm_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] evaluation failed: {e}")
         return {
             **state,
@@ -281,11 +281,11 @@ def _refine_node(state: CriticState) -> CriticState:
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
-    sync_wait_for_groq(state["llm_id"], "critic_refine")
+    sync_wait_for_llm(state["llm_id"], "critic_refine")
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()  # ← update _last_call to NOW
+        notify_llm_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
@@ -298,7 +298,7 @@ def _refine_node(state: CriticState) -> CriticState:
         }
 
     except Exception as e:
-        notify_groq_complete()  # always notify even on failure
+        notify_llm_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] refinement failed: {e}")
         return {
             **state,
@@ -353,11 +353,11 @@ def _hallucination_refine_node(state: CriticState) -> CriticState:
     )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
-    sync_wait_for_groq(state["llm_id"], "critic_refine")
+    sync_wait_for_llm(state["llm_id"], "critic_refine")
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()  # ← update _last_call to NOW
+        notify_llm_complete()  # ← update _last_call to NOW
         record_llm_usage(state["llm_id"], response)
 
         refined = response.content.strip()
@@ -369,7 +369,7 @@ def _hallucination_refine_node(state: CriticState) -> CriticState:
         }
 
     except Exception as e:
-        notify_groq_complete()  # always notify even on failure
+        notify_llm_complete()  # always notify even on failure
         logger.warning(f"[CRITIC] hallucination refinement failed: {e}")
         return {**state, "error": str(e)}
 
@@ -469,7 +469,7 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class CriticAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def evaluate(
@@ -482,10 +482,10 @@ class CriticAgent:
         """
         Evaluate and refine the comprehensive summary.
 
-        NOTE: wait_for_groq is NOT called here. Each LangGraph node calls
-        sync_wait_for_groq() and notify_groq_complete() individually, so every
+        NOTE: wait_for_llm is NOT called here. Each LangGraph node calls
+        sync_wait_for_llm() and notify_llm_complete() individually, so every
         LLM call (up to 4-5 per critic run) is correctly registered in the
-        token bucket. The orchestrator must NOT call notify_groq_complete()
+        token bucket. The orchestrator must NOT call notify_llm_complete()
         after this method — the nodes handle all throttling internally.
         """
         initial_state: CriticState = {

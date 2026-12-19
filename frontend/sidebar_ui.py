@@ -42,7 +42,22 @@ def render_sidebar(
         )
 
         # ── Settings ───────────────────────────────────────────────────────
-        st.selectbox("Language Model", llm_options, key="llm_id", label_visibility="collapsed")
+        _labels = {
+            "openrouter/free": "OpenRouter Free (Auto VLM Router)",
+            "nvidia/nemotron-3.5-super-vl:free": "Nemotron 3.5 Super VL (1M ctx, free)",
+            "google/gemma-4-31b-it:free": "Gemma 4 31B VL (262K ctx, free)",
+            "google/gemma-4-26b-a4b-it:free": "Gemma 4 26B A4B VL (262K ctx, free)",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": (
+                "Nemotron 3 Nano Omni 30B (256K ctx, free)"
+            ),
+        }
+        st.selectbox(
+            "Model",
+            llm_options,
+            key="llm_id",
+            format_func=lambda mid: _labels.get(mid, mid),
+            label_visibility="collapsed",
+        )
         st.toggle("🌐 Web Search", key="allow_search")
         st.divider()
 

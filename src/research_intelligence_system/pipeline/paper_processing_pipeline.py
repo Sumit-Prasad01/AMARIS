@@ -25,6 +25,7 @@ from src.research_intelligence_system.database.paper_repository import (
     save_references_raw,
 )
 from src.research_intelligence_system.rag.pdf_parser import parse_pdf_document
+from src.research_intelligence_system.tools.openrouter_vlm import describe_figures_batch
 from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
 from src.research_intelligence_system.rag.vector_store import (
     async_add_documents,
@@ -143,6 +144,22 @@ async def ingest_pdf(
         references_raw = parsed_doc.references_raw
         if not chunks:
             raise CustomException("No chunks produced from PDF.")
+
+        if figures:
+            described_count = await describe_figures_batch(figures)
+            if described_count > 0:
+                desc_by_caption = {
+                    (f.page, f.caption): f.ocr_text for f in figures if getattr(f, "ocr_text", "")
+                }
+                for ch in chunks:
+                    if ch.metadata.get("type") == "figure":
+                        key = (
+                            int(ch.metadata.get("page", 0)),
+                            str(ch.metadata.get("caption") or ""),
+                        )
+                        desc = desc_by_caption.get(key)
+                        if desc and desc not in ch.page_content:
+                            ch.page_content = f"{ch.page_content}\n{desc}".strip()
 
         if db is not None:
             if references_raw:

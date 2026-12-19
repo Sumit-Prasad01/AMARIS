@@ -28,7 +28,7 @@ async def run_triple_eval(
     gold_rows = load_jsonl("triples_gold.jsonl", limit=limit)
 
     orig_get_llm = triple_extractor._get_llm
-    orig_wait = triple_extractor.wait_for_groq
+    orig_wait = triple_extractor.wait_for_llm
     orig_ce = hallucination_detector._get_model
 
     if mode == "fake":
@@ -76,7 +76,7 @@ async def run_triple_eval(
                 )
 
         triple_extractor._get_llm = _fake_triple_llm
-        triple_extractor.wait_for_groq = _noop_wait
+        triple_extractor.wait_for_llm = _noop_wait
         hallucination_detector._get_model = lambda: _FakeTripleCrossEncoder()
         model_label = "FakeLLM + FakeCrossEncoder"
     else:
@@ -116,7 +116,7 @@ async def run_triple_eval(
             after_metrics.append(triple_precision_recall_f1(filtered["filtered_triples"], gold))
     finally:
         triple_extractor._get_llm = orig_get_llm
-        triple_extractor.wait_for_groq = orig_wait
+        triple_extractor.wait_for_llm = orig_wait
         hallucination_detector._get_model = orig_ce
 
     agg = {

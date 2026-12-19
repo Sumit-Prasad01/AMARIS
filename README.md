@@ -27,7 +27,7 @@ flowchart TB
   QA --> N
   QA --> R
   QA --> W[Tavily, optional]
-  QA --> L[Groq LLM]
+  QA --> L[OpenRouter LLM]
 ```
 
 ### Processing architecture
@@ -42,7 +42,7 @@ flowchart LR
   EMB --> Q[(Qdrant research_papers)]
   Q --> ORCH[Orchestrator]
   ORCH --> EX[Entity extraction]
-  EX --> SUM[BART section summaries + Groq synthesis]
+  EX --> SUM[BART section summaries + OpenRouter synthesis]
   SUM --> CRITIC[Critic / optional refinement]
   CRITIC --> FAITH[Cross-encoder summary faithfulness]
   FAITH --> TRIP[LLM triple extraction]
@@ -57,10 +57,10 @@ flowchart LR
 
 - PDF ingestion with background indexing, file-size validation (50 MB), and per-chat artifact storage.
 - Session-scoped dense retrieval with `sentence-transformers/all-MiniLM-L6-v2` and Qdrant.
-- Hybrid QA: dense Qdrant search, BM25, Neo4j subgraph context, reciprocal-rank fusion, BGE cross-encoder reranking, optional Tavily context, and Groq synthesis.
+- Hybrid QA: dense Qdrant search, BM25, Neo4j subgraph context, reciprocal-rank fusion, BGE cross-encoder reranking, optional Tavily context, and OpenRouter synthesis.
 - Configurable chat LLM options: `llama-3.1-8b-instant`, `llama-3.3-70b-versatile`, `llama3-70b-8192`, `openai/gpt-oss-20b`, and `openai/gpt-oss-120b`.
 - Structured extraction of title/year, models, datasets, metrics, methods, tasks, findings, limitations, and contributions.
-- Two-stage summarization: local `facebook/bart-large-cnn` section summaries followed by Groq comprehensive synthesis.
+- Two-stage summarization: local `facebook/bart-large-cnn` section summaries followed by OpenRouter comprehensive synthesis.
 - Critic reflection/refinement, BGE-based sentence support scoring, and triple/gap evidence scoring.
 - Neo4j knowledge graph with paper, model, dataset, task, metric, and method entities plus typed triples.
 - Research-gap detection, related-paper discovery through arXiv, comparison, multi-paper gap detection, and literature-review generation.
@@ -73,7 +73,7 @@ flowchart LR
 | `api/` | FastAPI application, versioned routers, dependencies, request schemas. |
 | `frontend/` | Streamlit single-page application, auth, sidebar, analysis rendering, export, CSS. |
 | `src/research_intelligence_system/agents/` | Analysis agents and the orchestrator. |
-| `src/research_intelligence_system/rag/` | PDF parsing, embeddings/Qdrant, hybrid retriever, reranker, Groq LLM factory. |
+| `src/research_intelligence_system/rag/` | PDF parsing, embeddings/Qdrant, hybrid retriever, reranker, OpenRouter LLM factory. |
 | `src/research_intelligence_system/knowledge_graph/` | Triple extraction, Neo4j access/building, graph-evolution tracker. |
 | `src/research_intelligence_system/database/` | Async SQLAlchemy models and repositories. |
 | `src/research_intelligence_system/services/` | Auth, chat lifecycle, and Redis services. |
@@ -86,7 +86,7 @@ flowchart LR
 
 - Python 3.10+.
 - Docker and Docker Compose for Qdrant, PostgreSQL, Redis, and Neo4j.
-- A Groq API key. Tavily is optional and only used when chat web search is enabled.
+- An OpenRouter API key (free models available via openrouter/free). Tavily is optional and only used when chat web search is enabled.
 - Local Hugging Face model availability. Embeddings and the reranker are loaded from local cache in parts of the runtime; the first cross-encoder load may download its model.
 - GPU is optional. `torch.cuda.is_available()` selects CUDA for embeddings, BART, and cross-encoder models when available.
 
@@ -95,7 +95,7 @@ flowchart LR
 Copy `.env.example` to `.env` and fill in local values. Do not commit `.env` or real credentials.
 
 ```dotenv
-GROQ_API_KEY=
+OPENROUTER_API_KEY=
 TAVILY_API_KEY=
 HF_TOKEN=
 HUGGINGFACEHUB_API_TOKEN=
@@ -122,7 +122,7 @@ COOKIE_SECRET=use-a-separate-random-secret
 
 ```powershell
 cp .env.example .env
-# Fill in GROQ_API_KEY and local service credentials in .env
+# Fill in OPENROUTER_API_KEY and local service credentials in .env
 docker compose up -d
 ```
 
@@ -187,7 +187,7 @@ The API lifespan calls `init_db()` (creating any missing tables for first-run co
 | --- | --- | --- |
 | 1 | `parse_pdf_document` | Pluggable `PDF_PARSER` (`docling` default with CPU/OCR/TableFormer + automatic fallback to `pymupdf`, or `legacy` PyPDFLoader): layout ordering, font-size headings, separate `type=table` chunks (`paper_tables`), extracted figure PNGs + caption chunks (`paper_figures`), and `references_raw` excluded from embeddings. |
 | 2 | `ExtractionAgent` | Structured entities and metadata in `PaperAnalysis.entities`. |
-| 3 | `SummarizerAgent` | BART section summaries and Groq comprehensive summary in `summaries`. |
+| 3 | `SummarizerAgent` | BART section summaries and OpenRouter comprehensive summary in `summaries`. |
 | 4 | `CriticAgent` | Refined summary, quality score, missing entities, validation flag. |
 | 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores, plus best-supporting page/chunk provenance (`summary_sentence_support`). |
 | 6 | `TripleExtractor` | Validated triples; filtered via `hallucination_detector` before saving supported and rejected rows to `knowledge_triples` and supported triples to `PaperAnalysis.triples`. |
@@ -229,7 +229,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer with inline `[n]` citations and `sources`. |
 | `POST` | `/chats/{chat_id}/stream` | Get a `text/event-stream` QA answer emitting a final `sources` JSON event before `[DONE]`. |
 | `GET` | `/health/live` | Liveness probe (confirms the API process is up). |
-| `GET` | `/health/ready` | Readiness probe checking PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) and Groq/Tavily config. |
+| `GET` | `/health/ready` | Readiness probe checking PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) and OpenRouter/Tavily config. |
 | `GET` | `/health` | Aggregate health endpoint returning full readiness component status (`200`). |
 
 ## Storage and retention
@@ -237,7 +237,7 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 - **PostgreSQL:** users, chats, messages, paper analyses, individual triples, comparisons, reviews, graph snapshots, analysis stage observability (`analysis_runs`, `analysis_stage_runs`), and durable job checkpoints (`jobs`, `job_stages`).
 - **Qdrant:** chunk embeddings in the `research_papers` collection with payload indexes on `metadata.chat_id` and `metadata.paper_id`; per-paper analysis filters by `chat_id` + `paper_id`, and QA supports optional `paper_ids` filtering.
 - **Neo4j:** graph entities and relationships scoped with `chat_id`; entities can be reused within a chat.
-- **Redis:** last 10 chat messages for 24 hours, 15-minute single-use UI restore sessions (`ua_hash`-bound), single-use refresh token records (`7` days), rate-limit/login-lockout counters, JWT blocklist entries, durable worker queue (`amaris:jobs`), job cancel signals, and shared Groq TPM/gap limiter (`groq:usage:*`, `groq:last_call`).
+- **Redis:** last 10 chat messages for 24 hours, 15-minute single-use UI restore sessions (`ua_hash`-bound), single-use refresh token records (`7` days), rate-limit/login-lockout counters, JWT blocklist entries, durable worker queue (`amaris:jobs`), job cancel signals, and shared OpenRouter TPM/gap limiter (`llm:usage:*`, `llm:last_call`).
 - **Filesystem:** uploaded PDFs under `artifacts/data/<chat_id>/` (sanitized names, `20` PDFs/chat cap, `250 MB`/user storage quota).
 - **Caches:** PDF parse cache (1 hour), BM25 cache (5 minutes), vector-search cache (60 seconds), reranker cache (5 minutes), and QA-answer cache (5 minutes).
 

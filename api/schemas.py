@@ -24,13 +24,13 @@ class LogoutRequest(BaseModel):
 
 class ChatCreateRequest(BaseModel):
     title: str = "New Chat"
-    llm_id: str = "llama-3.1-8b-instant"
+    llm_id: str = "openrouter/free"
     allow_search: bool = False
 
 
 class ChatMessageRequest(BaseModel):
     message: str
-    llm_id: str = "llama-3.1-8b-instant"
+    llm_id: str = "openrouter/free"
     allow_search: bool = False
 
 

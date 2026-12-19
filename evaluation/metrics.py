@@ -236,7 +236,7 @@ def build_provenance_metadata(
         pass
 
     libs: Dict[str, str] = {}
-    for pkg in ("torch", "transformers", "sentence-transformers", "langchain-groq", "pydantic"):
+    for pkg in ("torch", "transformers", "sentence-transformers", "pymupdf", "pydantic"):
         try:
             libs[pkg] = importlib.metadata.version(pkg)
         except Exception:

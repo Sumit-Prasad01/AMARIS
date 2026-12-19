@@ -8,11 +8,11 @@ WORKER_CONCURRENCY = 1
 JOB_STALE_SECONDS = 180
 JOB_HEARTBEAT_SEC = 15
 LLM_OPTIONS = [
-    "llama-3.1-8b-instant",
-    "llama-3.3-70b-versatile",
-    "llama3-70b-8192",
-    "openai/gpt-oss-20b",
-    "openai/gpt-oss-120b",
+    "openrouter/free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
 ]
 
 # frontend/app.py

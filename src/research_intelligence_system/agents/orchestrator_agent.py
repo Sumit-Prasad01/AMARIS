@@ -7,19 +7,19 @@ Per-paper agents run in parallel across multiple papers.
 Agents fall into two categories:
 
 SELF-THROTTLING (handle wait + notify internally per node):
-  CriticAgent           — each node calls sync_wait_for_groq + notify_groq_complete
-  ComparisonAgent       — _compare_node calls sync_wait_for_groq + notify_groq_complete
-  LiteratureReviewAgent — each node calls sync_wait_for_groq + notify_groq_complete
+  CriticAgent           — each node calls sync_wait_for_llm + notify_llm_complete
+  ComparisonAgent       — _compare_node calls sync_wait_for_llm + notify_llm_complete
+  LiteratureReviewAgent — each node calls sync_wait_for_llm + notify_llm_complete
 
-PUBLIC-METHOD THROTTLING (call wait_for_groq in public method, ONE call):
-  ExtractionAgent    — wait_for_groq in .extract()
-  SummarizerAgent    — wait_for_groq in .summarize()
-  TripleExtractor    — wait_for_groq in .extract()
-  GapDetectionAgent  — wait_for_groq in .detect()
+PUBLIC-METHOD THROTTLING (call wait_for_llm in public method, ONE call):
+  ExtractionAgent    — wait_for_llm in .extract()
+  SummarizerAgent    — wait_for_llm in .summarize()
+  TripleExtractor    — wait_for_llm in .extract()
+  GapDetectionAgent  — wait_for_llm in .detect()
 
-For public-method agents, the orchestrator MUST call notify_groq_complete()
+For public-method agents, the orchestrator MUST call notify_llm_complete()
 after the await returns — in BOTH the success and except paths.
-For self-throttling agents, the orchestrator must NOT call notify_groq_complete().
+For self-throttling agents, the orchestrator must NOT call notify_llm_complete().
 
 ── PIPELINE STAGES ───────────────────────────────────────────────────────────
 Per-paper (parallel across papers):
@@ -63,7 +63,7 @@ from src.research_intelligence_system.agents.hallucination_detector import (
 from src.research_intelligence_system.agents.literature_review_agent import LiteratureReviewAgent
 from src.research_intelligence_system.agents.summarizer_agent import SummarizerAgent
 from src.research_intelligence_system.constants import COLLECTION_NAME
-from src.research_intelligence_system.core.groq_limiter import notify_groq_complete
+from src.research_intelligence_system.core.llm_limiter import notify_llm_complete
 from src.research_intelligence_system.database.job_repository import (
     create_job_stage,
     finish_job_stage,
@@ -428,9 +428,9 @@ async def _run_single_paper(
     Full per-paper agent pipeline (Stages 3–9c).
 
     Throttling contract:
-      PUBLIC-METHOD agents: orchestrator calls notify_groq_complete() after await,
+      PUBLIC-METHOD agents: orchestrator calls notify_llm_complete() after await,
                             in BOTH success and except paths.
-      SELF-THROTTLING agents: orchestrator never calls notify_groq_complete().
+      SELF-THROTTLING agents: orchestrator never calls notify_llm_complete().
     """
     lock = db_lock or asyncio.Lock()
     paper_tok = paper_id_var.set(paper_id)
@@ -475,7 +475,7 @@ async def _run_single_paper(
             except Exception as e:
                 raise RuntimeError(f"Extraction failed: {e}") from e
             finally:
-                notify_groq_complete()
+                notify_llm_complete()
             async with lock:
                 await save_entities(db, paper_id, ext)
             logger.info(
@@ -509,7 +509,7 @@ async def _run_single_paper(
             except Exception as e:
                 raise RuntimeError(f"Summarization failed: {e}") from e
             finally:
-                notify_groq_complete()
+                notify_llm_complete()
             async with lock:
                 await save_summaries(db, paper_id, sums)
             logger.info(f"[ORCHESTRATOR] summarization done ({time.monotonic() - t:.1f}s)")
@@ -530,7 +530,7 @@ async def _run_single_paper(
         )
 
         # ── Stage 5: Critic Self-reflection ───────────────────────────────────
-        # SELF-THROTTLING — do NOT call notify_groq_complete() here.
+        # SELF-THROTTLING — do NOT call notify_llm_complete() here.
         async def _stage_critic() -> Dict[str, Any]:
             logger.info(f"[ORCHESTRATOR] critic paper_id={paper_id}")
             t = time.monotonic()
@@ -631,7 +631,7 @@ async def _run_single_paper(
                     paper_id, sections_text, entities
                 )
             finally:
-                notify_groq_complete()
+                notify_llm_complete()
             logger.info(
                 f"[ORCHESTRATOR] triples done ({time.monotonic() - t:.1f}s) count={len(extracted)}"
             )
@@ -783,7 +783,7 @@ async def _run_single_paper(
                     similar_papers=similar,
                 )
             finally:
-                notify_groq_complete()
+                notify_llm_complete()
             async with lock:
                 await save_gaps(
                     db,
@@ -998,7 +998,7 @@ async def _run_comparison_node(
 ) -> OrchestratorState:
     """
     Cross-paper comparison (Stage 10).
-    ComparisonAgent is SELF-THROTTLING — do NOT call notify_groq_complete() here.
+    ComparisonAgent is SELF-THROTTLING — do NOT call notify_llm_complete() here.
     """
     lock = db_lock or asyncio.Lock()
 
@@ -1124,7 +1124,7 @@ async def _run_literature_review_node(
 ) -> OrchestratorState:
     """
     Literature review (Stage 12).
-    LiteratureReviewAgent is SELF-THROTTLING — do NOT call notify_groq_complete() here.
+    LiteratureReviewAgent is SELF-THROTTLING — do NOT call notify_llm_complete() here.
     """
     lock = db_lock or asyncio.Lock()
 
@@ -1187,7 +1187,7 @@ async def _run_literature_review_node(
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class OrchestratorAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def run_full_analysis(

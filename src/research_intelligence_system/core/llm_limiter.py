@@ -1,15 +1,13 @@
 """
-groq_limiter.py — Shared Redis-backed Groq API rate limit manager
+llm_limiter.py — Shared Redis-backed OpenRouter LLM rate limit manager
 
-Two-layer protection against Groq 429s across workers:
-1. Rolling 60s token bucket per model stored in Redis sorted set `groq:usage:{model}`
+Two-layer protection against provider 429s across workers:
+1. Rolling 60s token bucket per model stored in Redis sorted set `llm:usage:{model}`
    (members encoded as `<tokens>:<uuid>` with timestamp scores; atomic via Lua script
    on Redis or async lock fallback on FakeRedis).
-2. Shared inter-stage completion gap (`_MIN_INTER_STAGE_GAP`) stored at `groq:last_call`.
+2. Shared inter-stage completion gap (`_MIN_INTER_STAGE_GAP`) stored at `llm:last_call`.
 
-Preserves exact public interface (`GroqRateLimiter`, `get_limiter`, `wait_for_groq`,
-`notify_groq_complete`, `sync_wait_for_groq`, `STAGE_TOKENS`) and local in-memory
-fallback when Redis is disabled/unavailable in unit tests.
+Provides local in-memory fallback when Redis is disabled/unavailable in unit tests.
 """
 
 from __future__ import annotations
@@ -28,17 +26,16 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-# ── Per-model TPM budgets (85% of free-tier limit) ────────────────────────────
+# ── Per-model TPM budgets (conservative free-tier safe default) ───────────────
 _MODEL_TPM: Dict[str, int] = {
-    "llama-3.1-8b-instant": 5100,
-    "llama-3.3-70b-versatile": 5100,
-    "llama3-70b-8192": 5100,
-    "openai/gpt-oss-120b": 5100,
-    "meta-llama/llama-4-scout-17b-16e-instruct": 5100,
+    "openrouter/free": 20000,
+    "nvidia/nemotron-3.5-super-vl:free": 20000,
+    "google/gemma-4-31b-it:free": 20000,
+    "google/gemma-4-26b-a4b-it:free": 20000,
 }
-_DEFAULT_TPM = 5100
+_DEFAULT_TPM = 20000
 
-# ── Token estimates per stage (calibrated from observed usage) ────────────────
+# ── Token estimates per stage ─────────────────────────────────────────────────
 STAGE_TOKENS: Dict[str, int] = {
     "extraction": 1200,
     "summarization": 900,
@@ -52,10 +49,8 @@ STAGE_TOKENS: Dict[str, int] = {
     "qa": 1000,
 }
 
-_MIN_INTER_STAGE_GAP: float = 4.0
+_MIN_INTER_STAGE_GAP: float = 2.0
 
-# Atomic Lua script: cleanup expired window, sum active tokens + check inter-stage gap.
-# Returns {0, 0} if reserved, else {1, wait_seconds_string}.
 _RESERVE_LUA = """
 local usage_key = KEYS[1]
 local last_key  = KEYS[2]
@@ -112,8 +107,8 @@ def _parse_member_tokens(member: str) -> int:
         return 0
 
 
-class GroqRateLimiter:
-    """Shared Redis-backed (with local fallback) Groq TPM & inter-call gap limiter."""
+class LLMRateLimiter:
+    """Shared Redis-backed (with local fallback) OpenRouter TPM & inter-call gap limiter."""
 
     def __init__(
         self,
@@ -176,7 +171,6 @@ class GroqRateLimiter:
             loop = asyncio.get_running_loop()
             loop.create_task(self.async_notify_complete())
         except RuntimeError:
-            # Sync thread outside event loop: write via short-lived Redis client if configured
             if self._redis_getter is None and settings.REDIS_URL:
                 try:
                     import redis as sync_redis
@@ -187,20 +181,20 @@ class GroqRateLimiter:
                         socket_timeout=1.5,
                     )
                     try:
-                        client.set("groq:last_call", str(self._now_shared()), ex=120)
+                        client.set("llm:last_call", str(self._now_shared()), ex=120)
                     finally:
                         client.close()
                 except Exception as exc:
-                    logger.debug(f"[GROQ LIMITER] sync Redis last_call update skipped: {exc}")
+                    logger.debug(f"[LLM LIMITER] sync Redis last_call update skipped: {exc}")
 
     async def async_notify_complete(self) -> None:
         try:
             r = await self._get_redis()
             if r is None:
                 return
-            await r.set("groq:last_call", str(self._now_shared()), ex=120)
+            await r.set("llm:last_call", str(self._now_shared()), ex=120)
         except Exception as exc:
-            logger.debug(f"[GROQ LIMITER] Redis notify_complete skipped: {exc}")
+            logger.debug(f"[LLM LIMITER] Redis notify_complete skipped: {exc}")
 
     def wait_needed(self, model: str, estimated_tokens: int) -> float:
         with self._lock:
@@ -219,8 +213,8 @@ class GroqRateLimiter:
 
     async def _try_redis_reserve(self, r: Any, model: str, tokens: int) -> float:
         """Attempt atomic reservation in Redis; returns 0.0 on success or wait seconds."""
-        usage_key = f"groq:usage:{model}"
-        last_key = "groq:last_call"
+        usage_key = f"llm:usage:{model}"
+        last_key = "llm:last_call"
         now = self._now_shared()
         budget = self._budget(model)
         member = f"{tokens}:{uuid.uuid4().hex}"
@@ -238,7 +232,6 @@ class GroqRateLimiter:
             wait_raw = res[1].decode() if isinstance(res[1], bytes) else res[1]
             return float(wait_raw)
 
-        # FakeRedis / non-Lua sorted-set path guarded by async lock
         if self._async_lock is None:
             self._async_lock = asyncio.Lock()
         async with self._async_lock:
@@ -271,7 +264,7 @@ class GroqRateLimiter:
             if wait <= 0:
                 self.reserve(model, tokens)
                 return
-            logger.info(f"[GROQ LIMITER] shared stage={stage} waiting {wait:.1f}s")
+            logger.info(f"[LLM LIMITER] shared stage={stage} waiting {wait:.1f}s")
             await asyncio.sleep(wait)
 
     async def wait_for_budget(
@@ -284,7 +277,7 @@ class GroqRateLimiter:
         try:
             r = await self._get_redis()
         except Exception as exc:
-            logger.debug(f"[GROQ LIMITER] Redis lookup failed, using local fallback: {exc}")
+            logger.debug(f"[LLM LIMITER] Redis lookup failed, using local fallback: {exc}")
             r = None
 
         if r is not None:
@@ -292,34 +285,34 @@ class GroqRateLimiter:
                 await self._redis_wait_and_reserve(r, model, stage, tokens)
                 return
             except Exception as exc:
-                logger.warning(f"[GROQ LIMITER] Redis limiter failed, using local fallback: {exc}")
+                logger.warning(f"[LLM LIMITER] Redis limiter failed, using local fallback: {exc}")
 
         wait = self.wait_needed(model, tokens)
         if wait > 0:
-            logger.info(f"[GROQ LIMITER] stage={stage} waiting {wait:.1f}s")
+            logger.info(f"[LLM LIMITER] stage={stage} waiting {wait:.1f}s")
             await asyncio.sleep(wait)
         self.reserve(model, tokens)
 
 
 # ── Singleton ─────────────────────────────────────────────────────────────────
-_limiter = GroqRateLimiter()
+_limiter = LLMRateLimiter()
 
 
-def get_limiter() -> GroqRateLimiter:
+def get_limiter() -> LLMRateLimiter:
     return _limiter
 
 
-async def wait_for_groq(model: str, stage: str) -> None:
-    """Async: call BEFORE llm.invoke(). Pair with notify_groq_complete() after."""
+async def wait_for_llm(model: str, stage: str) -> None:
+    """Async: call BEFORE llm.invoke(). Pair with notify_llm_complete() after."""
     await _limiter.wait_for_budget(model, stage)
 
 
-def notify_groq_complete() -> None:
+def notify_llm_complete() -> None:
     """Call AFTER llm.invoke() — in both success AND exception paths."""
     _limiter.notify_complete()
 
 
-def sync_wait_for_groq(model: str, stage: str) -> None:
+def sync_wait_for_llm(model: str, stage: str) -> None:
     """Sync version for LangGraph nodes in executor threads."""
     loop = asyncio.new_event_loop()
     try:
@@ -333,7 +326,7 @@ def sync_wait_for_groq(model: str, stage: str) -> None:
                     socket_timeout=3,
                 )
                 try:
-                    scoped = GroqRateLimiter(redis_getter=lambda: _async_val(client))
+                    scoped = LLMRateLimiter(redis_getter=lambda: _async_val(client))
                     tokens = STAGE_TOKENS.get(stage, 2000)
                     await scoped._redis_wait_and_reserve(client, model, stage, tokens)
                     _limiter.reserve(model, tokens)
@@ -342,7 +335,7 @@ def sync_wait_for_groq(model: str, stage: str) -> None:
 
             loop.run_until_complete(_run_with_loop_redis())
         else:
-            loop.run_until_complete(wait_for_groq(model, stage))
+            loop.run_until_complete(wait_for_llm(model, stage))
     finally:
         loop.close()
 

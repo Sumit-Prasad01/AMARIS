@@ -1,7 +1,7 @@
 """
 summarizer_agent.py — Two-stage summarization
 Stage 1: BART extracts section summaries (GPU, fast, grounded)
-Stage 2: Groq/Llama synthesizes a single detailed comprehensive summary
+Stage 2: OpenRouter synthesizes a single detailed comprehensive summary
 This is novel — combines local deep learning + LLM reasoning
 """
 
@@ -11,9 +11,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Optional, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
-from src.research_intelligence_system.core.groq_limiter import wait_for_groq
+from src.research_intelligence_system.core.llm_limiter import wait_for_llm
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
@@ -26,8 +26,8 @@ logger = get_logger(__name__)
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="summarizer")
 
 
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0.1)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0.1)
 
 
 # ── Singleton BART model ──────────────────────────────────────────────────────
@@ -180,7 +180,7 @@ def _bart_sections_node(state: SummaryState) -> SummaryState:
 
 # ── Node 2: LLM comprehensive synthesis ──────────────────────────────────────
 def _llm_synthesis_node(state: SummaryState) -> SummaryState:
-    """Stage 2 — Groq/Llama synthesizes one detailed comprehensive summary."""
+    """Stage 2 — OpenRouter synthesizes one detailed comprehensive summary."""
     logger.info(f"[SUMMARIZER] synthesizing comprehensive summary paper_id={state['paper_id']}")
 
     section_summaries = state.get("section_summaries", {})
@@ -249,7 +249,7 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class SummarizerAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def summarize(
@@ -261,14 +261,14 @@ class SummarizerAgent:
         """
         Two-stage summarization:
         1. BART → section summaries (grounded, local GPU)
-        2. Groq/Llama → single comprehensive summary (400-500 words)
+        2. OpenRouter → single comprehensive summary (400-500 words)
 
         Returns:
           section_summaries: {abstract, methodology, results, conclusion}
           comprehensive:     single detailed summary
           overall:           alias for comprehensive (backward compat)
         """
-        await wait_for_groq(self.llm_id, "summarization")
+        await wait_for_llm(self.llm_id, "summarization")
 
         initial_state: SummaryState = {
             "paper_id": paper_id,

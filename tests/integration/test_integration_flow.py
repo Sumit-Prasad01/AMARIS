@@ -22,7 +22,7 @@ from src.research_intelligence_system.agents import (
     summarizer_agent,
 )
 from src.research_intelligence_system.constants import COLLECTION_NAME
-from src.research_intelligence_system.core import groq_limiter
+from src.research_intelligence_system.core import llm_limiter
 from src.research_intelligence_system.database.chat_repository import create_chat, delete_chat
 from src.research_intelligence_system.database.database import AsyncSessionLocal, engine
 from src.research_intelligence_system.database.models import User
@@ -158,17 +158,17 @@ async def test_ingest_orchestrator_and_neo4j_cleanup_with_fakes(monkeypatch) -> 
     async def _noop_wait(*_args, **_kwargs) -> None:
         return None
 
-    monkeypatch.setattr(groq_limiter, "wait_for_groq", _noop_wait)
-    monkeypatch.setattr(groq_limiter, "sync_wait_for_groq", lambda *_a, **_kw: None)
+    monkeypatch.setattr(llm_limiter, "wait_for_llm", _noop_wait)
+    monkeypatch.setattr(llm_limiter, "sync_wait_for_llm", lambda *_a, **_kw: None)
     for mod in (
         extraction_agent,
         summarizer_agent,
         triple_extractor,
         gap_detection_agent,
     ):
-        monkeypatch.setattr(mod, "wait_for_groq", _noop_wait)
+        monkeypatch.setattr(mod, "wait_for_llm", _noop_wait)
     for mod in (critic_agent, comparison_agent, literature_review_agent):
-        monkeypatch.setattr(mod, "sync_wait_for_groq", lambda *_a, **_kw: None)
+        monkeypatch.setattr(mod, "sync_wait_for_llm", lambda *_a, **_kw: None)
 
     async def _fake_arxiv(self, **_kwargs):
         return [
@@ -250,7 +250,7 @@ async def test_ingest_orchestrator_and_neo4j_cleanup_with_fakes(monkeypatch) -> 
                 db,
                 chat_id=chat_id,
                 job_type="analyze",
-                payload={"paper_ids": [p1], "llm_id": "llama-3.3-70b-versatile", "resume": True},
+                payload={"paper_ids": [p1], "llm_id": "openrouter/free", "resume": True},
             )
             j1_id = str(j1.id)
             with pytest.raises(ConcurrentAnalysisError):

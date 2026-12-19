@@ -10,9 +10,9 @@ import json
 import re
 from typing import Any, Dict, List, Optional, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
-from src.research_intelligence_system.core.groq_limiter import wait_for_groq
+from src.research_intelligence_system.core.llm_limiter import wait_for_llm
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
@@ -42,8 +42,8 @@ class GapState(TypedDict):
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0.2, max_tokens=3000)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0.2, max_tokens=3000)
 
 
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -381,7 +381,7 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class GapDetectionAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def detect(
@@ -397,7 +397,7 @@ class GapDetectionAgent:
         2. LLM interprets missing edges as ranked research gaps
         Returns: {missing_edges, research_gaps, future_directions, novelty_score}
         """
-        await wait_for_groq(self.llm_id, "gap_detection")
+        await wait_for_llm(self.llm_id, "gap_detection")
 
         initial_state: GapState = {
             "chat_id": chat_id,

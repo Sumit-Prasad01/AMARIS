@@ -18,7 +18,7 @@ from src.research_intelligence_system.core.qa_system import _synthesis_prompt
 from tests.fakes import FakeLLM
 
 JUDGE_PROMPT_VERSION = "qa-judge-v1"
-JUDGE_MODEL = "llama-3.3-70b-versatile"
+JUDGE_MODEL = "openrouter/free"
 
 _JUDGE_PROMPT = """You are a strict RAG evaluator. Score the answer from 0.0 to 1.0 on four criteria.
 Return ONLY valid JSON with keys: faithfulness, answer_relevance, context_precision, context_recall.
@@ -54,10 +54,10 @@ def _build_judge_and_answer_models(mode: str, llm_id: str, judge_model: str):
         fake = FakeLLM(handler=_fake_handler)
         return fake, fake, "FakeLLM(deterministic)", "FakeLLM(deterministic)"
 
-    from langchain_groq import ChatGroq
+    from src.research_intelligence_system.rag.llm import load_llm
 
-    ans_llm = ChatGroq(model=llm_id, temperature=0.0)
-    judge_llm = ChatGroq(model=judge_model, temperature=0.0)
+    ans_llm = load_llm(model=llm_id, temperature=0.0)
+    judge_llm = load_llm(model=judge_model, temperature=0.0)
     return ans_llm, judge_llm, llm_id, judge_model
 
 
@@ -80,7 +80,7 @@ def _parse_judge_json(raw: str) -> Dict[str, float]:
 async def run_answer_eval(
     mode: str = "fake",
     limit: Optional[int] = None,
-    llm_id: str = "llama-3.1-8b-instant",
+    llm_id: str = "openrouter/free",
     judge_model: str = JUDGE_MODEL,
     seed: int = 42,
 ) -> Dict[str, Any]:

@@ -10,12 +10,12 @@ import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
 
-from src.research_intelligence_system.core.groq_limiter import (
-    notify_groq_complete,
-    sync_wait_for_groq,
+from src.research_intelligence_system.core.llm_limiter import (
+    notify_llm_complete,
+    sync_wait_for_llm,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
@@ -47,8 +47,8 @@ class ComparisonState(TypedDict):
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0.2)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0.2)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -507,11 +507,11 @@ def _compare_node(state: ComparisonState) -> ComparisonState:
         )
 
     # ── throttle before LLM call ──────────────────────────────────────────────
-    sync_wait_for_groq(state["llm_id"], "comparison")
+    sync_wait_for_llm(state["llm_id"], "comparison")
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()
+        notify_llm_complete()
         record_llm_usage(state["llm_id"], response)
 
         result = parse_llm_json(response.content.strip(), fix_single_quotes=False)
@@ -531,7 +531,7 @@ def _compare_node(state: ComparisonState) -> ComparisonState:
         }
 
     except Exception as e:
-        notify_groq_complete()
+        notify_llm_complete()
         logger.warning(f"[COMPARISON] failed attempt {state['retry_count'] + 1}: {e}")
         return {
             **state,
@@ -570,7 +570,7 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class ComparisonAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def compare(
@@ -580,8 +580,8 @@ class ComparisonAgent:
         use_web: bool = False,
     ) -> Dict[str, Any]:
         """
-        _compare_node is self-throttling (sync_wait_for_groq + notify_groq_complete).
-        The orchestrator must NOT call notify_groq_complete() after this method.
+        _compare_node is self-throttling (sync_wait_for_llm + notify_llm_complete).
+        The orchestrator must NOT call notify_llm_complete() after this method.
         """
         initial_state: ComparisonState = {
             "chat_id": chat_id,

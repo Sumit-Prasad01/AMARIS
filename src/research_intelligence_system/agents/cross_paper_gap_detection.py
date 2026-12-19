@@ -23,7 +23,7 @@ import json
 import re
 from typing import Any, Dict, List
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from src.research_intelligence_system.utils.observability import (
     record_llm_usage,
     run_in_context,
@@ -82,8 +82,8 @@ _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
 _NOVELTY_SCORE_RE = re.compile(r'"overall_novelty_score"\s*:\s*([\d.]+)')
 
 
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0.2, max_tokens=2000)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0.2, max_tokens=2000)
 
 
 def _clean_text(text: str) -> str:
@@ -216,7 +216,7 @@ def _compute_cross_paper_missing(
 async def detect_cross_paper_gaps(
     chat_id: str,
     paper_analyses: List[Any],  # SQLAlchemy PaperAnalysis objects
-    llm_id: str = "llama-3.3-70b-versatile",
+    llm_id: str = "openrouter/free",
 ) -> Dict[str, Any]:
     """
     Detect research gaps across multiple papers in a chat.

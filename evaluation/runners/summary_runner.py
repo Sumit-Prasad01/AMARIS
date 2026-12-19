@@ -1,4 +1,4 @@
-"""Summarization ablation runner comparing BART, Groq, BART+Groq, and critic refinement."""
+"""Summarization ablation runner comparing BART, OpenRouter, BART+OpenRouter, and critic refinement."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from tests.fakes import FakeCrossEncoder, FakeEmbeddings, FakeLLM
 async def run_summary_eval(
     mode: str = "fake",
     limit: Optional[int] = None,
-    llm_id: str = "llama-3.1-8b-instant",
+    llm_id: str = "openrouter/free",
     seed: int = 42,
 ) -> Dict[str, Any]:
     """Compare 4 summarization configurations on ROUGE-1/2/L, embedding similarity, faithfulness."""
@@ -36,9 +36,9 @@ async def run_summary_eval(
 
     orig_bart = summarizer_agent._bart_summarize
     orig_sum_llm = summarizer_agent._get_llm
-    orig_sum_wait = summarizer_agent.wait_for_groq
+    orig_sum_wait = summarizer_agent.wait_for_llm
     orig_critic_llm = critic_agent._get_llm
-    orig_critic_wait = critic_agent.sync_wait_for_groq
+    orig_critic_wait = critic_agent.sync_wait_for_llm
     orig_ce = hallucination_detector._get_model
     orig_get_ce = hallucination_detector.get_cross_encoder
 
@@ -77,9 +77,9 @@ async def run_summary_eval(
 
         summarizer_agent._bart_summarize = _fake_bart
         summarizer_agent._get_llm = _fake_llm_factory
-        summarizer_agent.wait_for_groq = _noop_wait
+        summarizer_agent.wait_for_llm = _noop_wait
         critic_agent._get_llm = _fake_llm_factory
-        critic_agent.sync_wait_for_groq = lambda *_a, **_kw: None
+        critic_agent.sync_wait_for_llm = lambda *_a, **_kw: None
         hallucination_detector._get_model = lambda: fake_ce
         hallucination_detector.get_cross_encoder = lambda: fake_ce
         embed_label = "FakeEmbeddings(384d)"
@@ -89,7 +89,12 @@ async def run_summary_eval(
         fake_emb = _store.embeddings
         embed_label = HF_MODEL_NAME
 
-    configs = ("bart_only", "groq_only", "bart_plus_groq", "bart_plus_groq_critic")
+    configs = (
+        "bart_only",
+        "openrouter_only",
+        "bart_plus_openrouter",
+        "bart_plus_openrouter_critic",
+    )
     buckets: Dict[str, Dict[str, List[float]]] = {
         c: {"r1": [], "r2": [], "rl": [], "sim": [], "faith": [], "lat": []} for c in configs
     }
@@ -118,19 +123,21 @@ async def run_summary_eval(
             bart_text = " ".join(bart_parts)
             t_bart = (time.perf_counter() - t0) * 1000.0
 
-            # 2. groq_only
+            # 2. openrouter_only
             t0 = time.perf_counter()
-            groq_only_llm = summarizer_agent._get_llm(llm_id)
-            groq_text = groq_only_llm.invoke(" ".join(sections.values())[:2500]).content.strip()
-            t_groq = (time.perf_counter() - t0) * 1000.0
+            openrouter_only_llm = summarizer_agent._get_llm(llm_id)
+            openrouter_text = openrouter_only_llm.invoke(
+                " ".join(sections.values())[:2500]
+            ).content.strip()
+            t_openrouter = (time.perf_counter() - t0) * 1000.0
 
-            # 3. bart_plus_groq
+            # 3. bart_plus_openrouter
             t0 = time.perf_counter()
             sums = await summarizer.summarize(pid, sections, entities)
             bg_text = sums["comprehensive"]
             t_bg = (time.perf_counter() - t0) * 1000.0
 
-            # 4. bart_plus_groq_critic
+            # 4. bart_plus_openrouter_critic
             t0 = time.perf_counter()
             crit_out = await critic.evaluate(pid, sums, entities, chunks=chunks)
             bgc_text = crit_out["refined_summary"]
@@ -138,9 +145,9 @@ async def run_summary_eval(
 
             for cfg, cand, lat in (
                 ("bart_only", bart_text, t_bart),
-                ("groq_only", groq_text, t_groq),
-                ("bart_plus_groq", bg_text, t_bg),
-                ("bart_plus_groq_critic", bgc_text, t_bgc),
+                ("openrouter_only", openrouter_text, t_openrouter),
+                ("bart_plus_openrouter", bg_text, t_bg),
+                ("bart_plus_openrouter_critic", bgc_text, t_bgc),
             ):
                 hall = await hallucination_detector.compute_hallucination_score(cand, chunks)
                 cand_vec = fake_emb.embed_query(cand)
@@ -153,9 +160,9 @@ async def run_summary_eval(
     finally:
         summarizer_agent._bart_summarize = orig_bart
         summarizer_agent._get_llm = orig_sum_llm
-        summarizer_agent.wait_for_groq = orig_sum_wait
+        summarizer_agent.wait_for_llm = orig_sum_wait
         critic_agent._get_llm = orig_critic_llm
-        critic_agent.sync_wait_for_groq = orig_critic_wait
+        critic_agent.sync_wait_for_llm = orig_critic_wait
         hallucination_detector._get_model = orig_ce
         hallucination_detector.get_cross_encoder = orig_get_ce
 

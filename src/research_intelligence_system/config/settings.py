@@ -16,7 +16,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    GROQ_API_KEY: Optional[str] = None
+    OPENROUTER_API_KEY: Optional[str] = None
     TAVILY_API_KEY: Optional[str] = None
     HF_TOKEN: Optional[str] = None
     HUGGINGFACEHUB_API_TOKEN: Optional[str] = Field(
@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     DOCLING_DEVICE: str = "cpu"  # cpu | cuda (cpu keeps 0 MB VRAM on 4 GB GPU)
     DOCLING_ENABLE_OCR: bool = True
     EXTRACT_FIGURES: bool = True
+    ENABLE_FIGURE_VLM: bool = True
+    OPENROUTER_DEFAULT_MODEL: str = "openrouter/free"
+    OPENROUTER_VLM_MODEL: str = "openrouter/free"
+    OPENROUTER_FALLBACK_MODELS: str = "nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free"
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1/chat/completions"
+    VLM_MAX_FIGURES_PER_PAPER: int = 8
 
     @property
     def is_production(self) -> bool:

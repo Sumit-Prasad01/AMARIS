@@ -109,7 +109,7 @@ def render_evaluation_doc(report: Dict[str, Any]) -> str:
             "## Methodology & Limitations",
             "",
             "- **Dataset scope:** Benchmark consists of 16 open-access arXiv ML/NLP/IR papers (`evaluation/datasets/papers.jsonl`, `v1.0.0`), 20 chunk/page-grounded QA items, 5 gold-triple papers, and 16 reference summaries.",
-            "- **Mode distinction:** `--mode fake` exercises deterministic in-memory model doubles (`FakeLLM`, `FakeEmbeddings`, `FakeCrossEncoder`) to verify end-to-end harness logic offline without GPU/API spend; note that `FakeEmbeddings` uses deterministic SHA-256 hashing without semantic similarity (so lexical `bm25` dominates `dense` under `--mode fake`, while `hybrid_rrf`, `hybrid_rerank`, and `hybrid_rerank_graph` recover ranking over `dense`). `--mode live` invokes local `sentence-transformers` / `BAAI/bge-reranker-base` / `bart-large-cnn` and Groq (`temperature=0`) and requires downloaded PDFs (`python -m evaluation.datasets.download_papers`) and API credentials.",
+            "- **Mode distinction:** `--mode fake` exercises deterministic in-memory model doubles (`FakeLLM`, `FakeEmbeddings`, `FakeCrossEncoder`) to verify end-to-end harness logic offline without GPU/API spend; note that `FakeEmbeddings` uses deterministic SHA-256 hashing without semantic similarity (so lexical `bm25` dominates `dense` under `--mode fake`, while `hybrid_rrf`, `hybrid_rerank`, and `hybrid_rerank_graph` recover ranking over `dense`). `--mode live` invokes local `sentence-transformers` / `BAAI/bge-reranker-base` / `bart-large-cnn` and OpenRouter (`temperature=0`) and requires downloaded PDFs (`python -m evaluation.datasets.download_papers`) and API credentials.",
             "- **Known biases:** LLM-as-judge (`qa-judge-v1`) scores carry judge-model correlation bias, fuzzy entity matching can miss distant aliases until Phase 18 canonicalization, and `ROUGE` / embedding similarity proxy reference overlap rather than domain expert peer review.",
             "",
         ]
@@ -202,7 +202,7 @@ def main() -> None:
         "--mode",
         default="fake",
         choices=["fake", "live"],
-        help="Use deterministic offline fakes (`fake`) or live local/Groq models (`live`).",
+        help="Use deterministic offline fakes (`fake`) or live local/OpenRouter models (`live`).",
     )
     parser.add_argument("--limit", type=int, default=None, help="Optional max items per suite.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility.")

@@ -6,11 +6,11 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
-from src.research_intelligence_system.core.groq_limiter import (
-    sync_wait_for_groq,
-    notify_groq_complete,
+from src.research_intelligence_system.core.llm_limiter import (
+    sync_wait_for_llm,
+    notify_llm_complete,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
@@ -41,8 +41,8 @@ class LitReviewState(TypedDict):
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model=llm_id, temperature=0.3, max_tokens=2500)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model=llm_id, temperature=0.3, max_tokens=2500)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -147,7 +147,7 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
         return {**state, "themes": [], "error": "no papers to review"}
 
     # wait before LLM call
-    sync_wait_for_groq(state["llm_id"], "lit_review_themes")
+    sync_wait_for_llm(state["llm_id"], "lit_review_themes")
 
     papers_summary = "\n".join(
         [
@@ -162,7 +162,7 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(_THEME_EXTRACTION_PROMPT.format(papers_summary=papers_summary[:3000]))
-        notify_groq_complete()  # ← update _last_call to NOW (after LLM responded)
+        notify_llm_complete()  # ← update _last_call to NOW (after LLM responded)
         record_llm_usage(state["llm_id"], response)
 
         result = _parse_json_safe(response.content.strip())
@@ -172,7 +172,7 @@ def _extract_themes_node(state: LitReviewState) -> LitReviewState:
         return {**state, "themes": themes, "error": ""}
 
     except Exception as e:
-        notify_groq_complete()  # always update even on failure
+        notify_llm_complete()  # always update even on failure
         logger.warning(f"[LIT REVIEW] theme extraction failed: {e}")
         all_methods: List[str] = []
         for a in analyses:
@@ -185,7 +185,7 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
     logger.info(f"[LIT REVIEW] generating review attempt={state['retry_count'] + 1}")
 
     # wait before LLM call — enforces gap since themes call completed
-    sync_wait_for_groq(state["llm_id"], "lit_review_generate")
+    sync_wait_for_llm(state["llm_id"], "lit_review_generate")
 
     analyses = state["paper_analyses"]
     themes = state.get("themes", [])
@@ -225,7 +225,7 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
     try:
         llm = _get_llm(state["llm_id"])
         response = llm.invoke(prompt)
-        notify_groq_complete()  # ← update _last_call immediately after LLM responds
+        notify_llm_complete()  # ← update _last_call immediately after LLM responds
         record_llm_usage(state["llm_id"], response)
 
         raw = response.content.strip()
@@ -256,7 +256,7 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
         }
 
     except Exception as e:
-        notify_groq_complete()  # always update even on failure
+        notify_llm_complete()  # always update even on failure
         logger.warning(f"[LIT REVIEW] generation failed attempt {state['retry_count'] + 1}: {e}")
         return {**state, "error": str(e), "retry_count": state["retry_count"] + 1}
 
@@ -294,7 +294,7 @@ _graph = _build_graph()
 
 
 class LiteratureReviewAgent:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def generate(
@@ -304,9 +304,9 @@ class LiteratureReviewAgent:
         comparison: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        NOTE: wait_for_groq is called INSIDE each node (sync_wait_for_groq),
-        not here. notify_groq_complete() is called after each llm.invoke().
-        Do NOT add wait_for_groq here — it would double-count the token budget.
+        NOTE: wait_for_llm is called INSIDE each node (sync_wait_for_llm),
+        not here. notify_llm_complete() is called after each llm.invoke().
+        Do NOT add wait_for_llm here — it would double-count the token budget.
         """
         initial_state: LitReviewState = {
             "chat_id": chat_id,

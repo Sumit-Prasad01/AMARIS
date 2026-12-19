@@ -46,7 +46,7 @@ class Chat(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     title = Column(String(200), default="New Chat")
-    llm_id = Column(String(100), default="llama-3.1-8b-instant")
+    llm_id = Column(String(100), default="openrouter/free")
     allow_search = Column(Boolean, default=False)
     is_deleted = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

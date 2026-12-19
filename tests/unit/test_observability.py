@@ -73,17 +73,17 @@ async def test_stage_usage_and_run_in_context() -> None:
         def _worker() -> str:
             assert request_id_var.get() == "req-exec-1"
             record_llm_usage(
-                "llama-3.3-70b-versatile",
+                "openrouter/free",
                 FakeAIMessage(
                     content="ok",
                     usage_metadata={"input_tokens": 12, "output_tokens": 8, "total_tokens": 20},
                 ),
             )
             record_llm_usage(
-                "llama-3.3-70b-versatile",
+                "openrouter/free",
                 SimpleNamespace(
                     response_metadata={
-                        "model_name": "llama-3.3-70b-versatile",
+                        "model_name": "openrouter/free",
                         "token_usage": {
                             "prompt_tokens": 5,
                             "completion_tokens": 3,
@@ -97,7 +97,7 @@ async def test_stage_usage_and_run_in_context() -> None:
         assert await run_in_context(None, _worker) == "done"
         usage = end_stage_usage(stage_tok)
         assert usage == {
-            "model_name": "llama-3.3-70b-versatile",
+            "model_name": "openrouter/free",
             "input_tokens": 17,
             "output_tokens": 11,
             "total_tokens": 28,
@@ -240,7 +240,7 @@ async def test_orchestrator_persists_stage_runs_and_tokens(monkeypatch) -> None:
     monkeypatch.setattr(orchestrator_agent, "save_gaps", _noop_async)
     monkeypatch.setattr(orchestrator_agent, "save_comparison", _noop_async)
     monkeypatch.setattr(orchestrator_agent, "save_literature_review", _noop_async)
-    monkeypatch.setattr(orchestrator_agent, "notify_groq_complete", lambda: None)
+    monkeypatch.setattr(orchestrator_agent, "notify_llm_complete", lambda: None)
 
     class _FakeExtract:
         def __init__(self, llm_id: str) -> None:
@@ -349,9 +349,7 @@ async def test_orchestrator_persists_stage_runs_and_tokens(monkeypatch) -> None:
         lambda *_a, **_kw: _async_return(None),
     )
 
-    result = await orchestrator_agent.OrchestratorAgent(
-        llm_id="llama-3.3-70b-versatile"
-    ).run_full_analysis(
+    result = await orchestrator_agent.OrchestratorAgent(llm_id="openrouter/free").run_full_analysis(
         chat_id=chat_id,
         paper_ids=[paper_id],
         db=SimpleNamespace(),
@@ -367,7 +365,7 @@ async def test_orchestrator_persists_stage_runs_and_tokens(monkeypatch) -> None:
     ext_id = next(s["id"] for s in created_stages if s["stage"] == "entity_extraction")
     ext_done = next(s for s in finished_stages if s["stage_id"] == ext_id)
     assert ext_done["status"] == "complete"
-    assert ext_done["model_name"] == "llama-3.3-70b-versatile"
+    assert ext_done["model_name"] == "openrouter/free"
     assert ext_done["total_tokens"] == 15
 
 

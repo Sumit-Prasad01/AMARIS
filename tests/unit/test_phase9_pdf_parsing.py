@@ -201,7 +201,7 @@ async def test_extraction_agent_receives_results_tables(monkeypatch) -> None:
         return None
 
     monkeypatch.setattr(extraction_agent, "_get_llm", lambda _lid: fake_llm)
-    monkeypatch.setattr(extraction_agent, "wait_for_groq", _noop_wait)
+    monkeypatch.setattr(extraction_agent, "wait_for_llm", _noop_wait)
 
     sections = {
         "abstract": "We propose DualColNet for scientific claim verification.",

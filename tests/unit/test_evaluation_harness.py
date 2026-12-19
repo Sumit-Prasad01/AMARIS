@@ -128,9 +128,9 @@ async def test_execute_suite_all_fake_end_to_end(tmp_path: Path) -> None:
     )
     assert set(suites["summary"]["metrics"].keys()) == {
         "bart_only",
-        "groq_only",
-        "bart_plus_groq",
-        "bart_plus_groq_critic",
+        "openrouter_only",
+        "bart_plus_openrouter",
+        "bart_plus_openrouter_critic",
     }
     assert len(suites["cost"]["metrics"]) >= 1
     assert "1. Retrieval Ablation" in doc_path.read_text(encoding="utf-8")

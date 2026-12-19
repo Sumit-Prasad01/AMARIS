@@ -58,7 +58,7 @@ async def test_health_ok_and_degraded(monkeypatch) -> None:
         assert ready_body["redis"] == "ok"
         assert ready_body["qdrant"] == "ok"
         assert ready_body["neo4j"] == "ok"
-        assert isinstance(ready_body["groq"]["configured"], bool)
+        assert isinstance(ready_body["openrouter"]["configured"], bool)
         assert isinstance(ready_body["tavily"]["configured"], bool)
 
         r = await client.get("/api/v1/health")

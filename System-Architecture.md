@@ -2,7 +2,7 @@
 
 ## 1. Scope and implementation status
 
-This document describes the code currently present in the repository. AMARIS is a local/full-stack research-paper analysis application: Streamlit is the browser-facing UI, FastAPI is the API boundary, PostgreSQL is durable application storage, Redis holds ephemeral state, Qdrant holds paper chunk vectors, Neo4j holds knowledge-graph data, Groq supplies hosted generation, and arXiv/Tavily provide external research context.
+This document describes the code currently present in the repository. AMARIS is a local/full-stack research-paper analysis application: Streamlit is the browser-facing UI, FastAPI is the API boundary, PostgreSQL is durable application storage, Redis holds ephemeral state, Qdrant holds paper chunk vectors, Neo4j holds knowledge-graph data, OpenRouter supplies hosted generation, and arXiv/Tavily provide external research context.
 
 The primary runtime entry points are `api/main.py`, `src/research_intelligence_system/worker.py`, and `frontend/app.py`.
 
@@ -31,7 +31,7 @@ flowchart TB
     BART[facebook/bart-large-cnn]
     EMB[all-MiniLM-L6-v2]
     BGE[BAAI/bge-reranker-base]
-    GROQ[Groq ChatGroq]
+    OROUTER[OpenRouter OpenRouterChatModel]
   end
   subgraph Data[Data services]
     PG[(PostgreSQL)]
@@ -51,8 +51,8 @@ flowchart TB
   CS --> PG & REDIS & QA
   PAPER --> FS & PP & OR
   PP --> QDRANT & EMB
-  OR --> BART & BGE & GROQ & ARXIV & PG & NEO
-  QA --> QDRANT & NEO & BGE & GROQ & TAVILY & PG
+  OR --> BART & BGE & OROUTER & ARXIV & PG & NEO
+  QA --> QDRANT & NEO & BGE & OROUTER & TAVILY & PG
 ```
 
 ### Boundary responsibilities
@@ -121,7 +121,7 @@ sequenceDiagram
 
 ## 6. Analysis orchestration
 
-`OrchestratorAgent.run_full_analysis()` runs a per-paper workflow and then runs cross-paper stages. It marks each paper `running`, records errors/status in PostgreSQL, and treats several optional integrations as non-fatal. It coordinates Groq use through a central rolling-window token budget and a minimum inter-completion gap.
+`OrchestratorAgent.run_full_analysis()` runs a per-paper workflow and then runs cross-paper stages. It marks each paper `running`, records errors/status in PostgreSQL, and treats several optional integrations as non-fatal. It coordinates OpenRouter use through a central rolling-window token budget and a minimum inter-completion gap.
 
 ```mermaid
 flowchart TD
@@ -147,11 +147,11 @@ flowchart TD
 
 | Component | Main behavior | Important output |
 | --- | --- | --- |
-| `ExtractionAgent` | Groq JSON extraction with retry/validation. | Entity lists and paper metadata. |
-| `SummarizerAgent` | Local BART summaries per section, then Groq synthesis. | Section summaries plus `comprehensive` summary. |
+| `ExtractionAgent` | OpenRouter JSON extraction with retry/validation. | Entity lists and paper metadata. |
+| `SummarizerAgent` | Local BART summaries per section, then OpenRouter synthesis. | Section summaries plus `comprehensive` summary. |
 | `CriticAgent` | Scores and may refine the summary through a LangGraph loop. | Refined summary, quality score, missing entities, validation. |
 | `hallucination_detector` | BGE cross-encoder scores summary sentences against up to 10 chunks. | Hallucination/faithfulness rate and unsupported sentences. |
-| `TripleExtractor` | Cleans math noise, asks Groq for up to 25 typed triples, validates and deduplicates. | Triples with confidence. |
+| `TripleExtractor` | Cleans math noise, asks OpenRouter for up to 25 typed triples, validates and deduplicates. | Triples with confidence. |
 | Triple filter | Cross-encoder checks `subject relation object` claims against source chunks before persistence. | `knowledge_triples` (`is_supported` + `rejected_reason`) and `PaperAnalysis.triples` (supported only). |
 | `GraphBuilder` | Writes paper/entity nodes, entity-to-paper edges, and triple edges. | Chat-scoped Neo4j graph. |
 | `ArxivService` | Builds an entity/title query and returns related arXiv records. | `similar_papers`. |
@@ -163,7 +163,7 @@ flowchart TD
 
 ### Rate limiting and concurrency
 
-`GroqRateLimiter` maintains a per-model 60-second token reservation ledger and enforces a 4-second inter-stage completion gap. Agent methods that self-throttle call the synchronous limiter in graph nodes; other public methods are paired with `notify_groq_complete()` by the orchestrator. CPU/GPU blocking operations are dispatched through thread pools, including PDF work, embeddings, reranking, graph builds, and cross-encoder faithfulness checks.
+`LLMRateLimiter` maintains a per-model 60-second token reservation ledger and enforces a 4-second inter-stage completion gap. Agent methods that self-throttle call the synchronous limiter in graph nodes; other public methods are paired with `notify_llm_complete()` by the orchestrator. CPU/GPU blocking operations are dispatched through thread pools, including PDF work, embeddings, reranking, graph builds, and cross-encoder faithfulness checks.
 
 ## 7. Knowledge graph and research-gap architecture
 
@@ -176,7 +176,7 @@ flowchart LR
   PN --> UD[USES_DATASET]
   EN --> GAP[Read node sets and relationship sets]
   RE --> GAP
-  GAP --> LLM[Contextualize graph gaps with Groq]
+  GAP --> LLM[Contextualize graph gaps with OpenRouter]
   LLM --> SNAP[Persist evolution snapshot]
 ```
 
@@ -201,13 +201,13 @@ flowchart TD
   RRF --> RR[BGE cross-encoder rerank to 5]
   G --> CTX[Graph context]
   RR --> CTX
-  CTX --> LLM[Groq answer synthesis]
+  CTX --> LLM[OpenRouter answer synthesis]
   WEB[Optional Tavily search] --> LLM
   PA[Structured paper analysis from PostgreSQL] --> LLM
   LLM --> SSE[SSE tokens or JSON answer]
 ```
 
-`ChatService` takes the recent Redis memory, keeps the last six messages, truncates assistant answers in prompt history, stores both request and response (including resolved `sources` provenance) in Redis and PostgreSQL, and sends the resolved query to `qa_system`. `qa_system` runs retrieval (`retrieve_context_with_sources`), optional web search, and a compact structured-analysis lookup concurrently with timeouts of 30, 10, and 5 seconds. It instructs Groq to cite retrieved chunks inline as `[1]`, `[2]`, strips any invalid markers with `sanitize_citations()`, returns a heuristic confidence score plus structured `sources`, and caches qualifying answers for five minutes. For PDF inspection, `GET /api/v1/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` renders authenticated pages with PyMuPDF and optional snippet highlighting for the Streamlit viewer.
+`ChatService` takes the recent Redis memory, keeps the last six messages, truncates assistant answers in prompt history, stores both request and response (including resolved `sources` provenance) in Redis and PostgreSQL, and sends the resolved query to `qa_system`. `qa_system` runs retrieval (`retrieve_context_with_sources`), optional web search, and a compact structured-analysis lookup concurrently with timeouts of 30, 10, and 5 seconds. It instructs OpenRouter to cite retrieved chunks inline as `[1]`, `[2]`, strips any invalid markers with `sanitize_citations()`, returns a heuristic confidence score plus structured `sources`, and caches qualifying answers for five minutes. For PDF inspection, `GET /api/v1/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` renders authenticated pages with PyMuPDF and optional snippet highlighting for the Streamlit viewer.
 
 The retriever filters Qdrant by `metadata.chat_id`, creates a per-chat BM25 index from current Qdrant chunks, applies a heuristic section filter for query terms such as method/results, performs reciprocal-rank fusion, and reranks textual candidates with `BAAI/bge-reranker-base`. Graph context is added separately as natural-language triples. Failure of BM25 or Neo4j context is non-fatal.
 
@@ -251,7 +251,7 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 | `POST /chats/{id}/message` | Bearer | Complete QA JSON response. |
 | `POST /chats/{id}/stream` | Bearer | `text/event-stream`, events end in `[DONE]`. |
 | `GET /health/live` | No | Process liveness probe (`200`). |
-| `GET /health/ready` | No | Readiness probe for PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) plus Groq/Tavily config state. |
+| `GET /health/ready` | No | Readiness probe for PostgreSQL, Redis, Qdrant, Neo4j (`200` / `503`) plus OpenRouter/Tavily config state. |
 | `GET /health` | No | Aggregate component readiness payload (`200`). |
 
 ## 11. Deployment topology
@@ -262,10 +262,10 @@ All routes use `/api/v1`. Route groups are `/auth`, `/chats`, paper routes under
 Browser -> Streamlit :8501 -> FastAPI :8000 -> Redis Queue -> Local Worker (.venv GPU)
                                   |                                   |
                                   +-> PostgreSQL :5432 <--------------+
-                                  +-> Redis :6379      <--------------+ (shared Groq TPM limiter)
+                                  +-> Redis :6379      <--------------+ (shared OpenRouter TPM limiter)
                                   +-> Qdrant :6333     <--------------+
                                   +-> Neo4j Bolt :7687 <--------------+
-                                  +-> Groq / Tavily / arXiv over HTTPS
+                                  +-> OpenRouter / Tavily / arXiv over HTTPS
 ```
 
 For production, replace Compose credentials and volumes with managed or hardened equivalents; terminate TLS in front of both applications; ensure all services are observable; and run only dependencies verified in a locked environment.
@@ -281,6 +281,6 @@ For production, replace Compose credentials and volumes with managed or hardened
 
 ## 14. Configuration reference
 
-Required service/configuration keys are `GROQ_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `ENVIRONMENT` (`development` or `production`), `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY` (>= 32 chars, validated on startup), `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` configure the Compose PostgreSQL container (required via `.env`, no hardcoded defaults). `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINGFACEHUB_API_TOKEN` (or legacy `HUGGINFACEHUB_API_TOKEN`), and `COOKIE_SECRET` are also loaded by `Settings`. See `.env.example` and [README.md](README.md) for a safe template.
+Required service/configuration keys are `OPENROUTER_API_KEY`, `FRONTEND_ORIGIN_URL`, `BACKEND_ORIGIN_URL`, `ENVIRONMENT` (`development` or `production`), `DATABASE_URL`, `QDRANT_URL`, `SECRET_KEY` (>= 32 chars, validated on startup), `REDIS_URL`, `NEO4J_URI`, `NEO4J_USER`, and `NEO4J_PASSWORD`. `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` configure the Compose PostgreSQL container (required via `.env`, no hardcoded defaults). `TAVILY_API_KEY` enables optional web search. `HF_TOKEN`, `HUGGINGFACEHUB_API_TOKEN` (or legacy `HUGGINFACEHUB_API_TOKEN`), and `COOKIE_SECRET` are also loaded by `Settings`. See `.env.example` and [README.md](README.md) for a safe template.
 
 Do not record real keys, default credentials, or production secret material in project documentation. See [README.md](README.md) for a safe environment-variable template and local startup commands.

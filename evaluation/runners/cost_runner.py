@@ -25,10 +25,10 @@ from tests.fakes import FakeCrossEncoder, FakeLLM
 async def run_cost_eval(
     mode: str = "fake",
     limit: Optional[int] = 2,
-    llm_id: str = "llama-3.1-8b-instant",
+    llm_id: str = "openrouter/free",
     seed: int = 42,
 ) -> Dict[str, Any]:
-    """Run OrchestratorAgent instrumentation to capture per-stage latency and Groq tokens."""
+    """Run OrchestratorAgent instrumentation to capture per-stage latency and OpenRouter tokens."""
     papers = load_jsonl("papers.jsonl", limit=limit or 2)
     stage_records: List[Dict[str, Any]] = []
 
@@ -66,16 +66,16 @@ async def run_cost_eval(
         "gap_llm": gap_detection_agent._get_llm,
         "comp_llm": comparison_agent._get_llm,
         "lit_llm": literature_review_agent._get_llm,
-        "ext_wait": extraction_agent.wait_for_groq,
-        "sum_wait": summarizer_agent.wait_for_groq,
-        "tr_wait": triple_extractor.wait_for_groq,
-        "gap_wait": gap_detection_agent.wait_for_groq,
+        "ext_wait": extraction_agent.wait_for_llm,
+        "sum_wait": summarizer_agent.wait_for_llm,
+        "tr_wait": triple_extractor.wait_for_llm,
+        "gap_wait": gap_detection_agent.wait_for_llm,
         "gap_edges": gap_detection_agent._compute_missing_edges_from_neo4j,
-        "crit_wait": critic_agent.sync_wait_for_groq,
-        "comp_wait": comparison_agent.sync_wait_for_groq,
-        "lit_wait": literature_review_agent.sync_wait_for_groq,
+        "crit_wait": critic_agent.sync_wait_for_llm,
+        "comp_wait": comparison_agent.sync_wait_for_llm,
+        "lit_wait": literature_review_agent.sync_wait_for_llm,
         "bart": summarizer_agent._bart_summarize,
-        "notify": orchestrator_agent.notify_groq_complete,
+        "notify": orchestrator_agent.notify_llm_complete,
     }
 
     async def _create_stage(_db, _run_id, _cid, stage, paper_id=None):
@@ -148,10 +148,10 @@ async def run_cost_eval(
             ):
                 mod._get_llm = lambda _lid: fake_llm
             for mod in (extraction_agent, summarizer_agent, triple_extractor, gap_detection_agent):
-                mod.wait_for_groq = lambda *_a, **_kw: _async_val(None)
+                mod.wait_for_llm = lambda *_a, **_kw: _async_val(None)
             for mod in (critic_agent, comparison_agent, literature_review_agent):
-                mod.sync_wait_for_groq = lambda *_a, **_kw: None
-            orchestrator_agent.notify_groq_complete = lambda: None
+                mod.sync_wait_for_llm = lambda *_a, **_kw: None
+            orchestrator_agent.notify_llm_complete = lambda: None
             summarizer_agent._bart_summarize = lambda text, max_tokens, min_tokens=30: text[:150]
             hallucination_detector._get_model = lambda: fake_ce
             hallucination_detector.get_cross_encoder = lambda: fake_ce
@@ -197,16 +197,16 @@ async def run_cost_eval(
         gap_detection_agent._get_llm = orig["gap_llm"]
         comparison_agent._get_llm = orig["comp_llm"]
         literature_review_agent._get_llm = orig["lit_llm"]
-        extraction_agent.wait_for_groq = orig["ext_wait"]
-        summarizer_agent.wait_for_groq = orig["sum_wait"]
-        triple_extractor.wait_for_groq = orig["tr_wait"]
-        gap_detection_agent.wait_for_groq = orig["gap_wait"]
+        extraction_agent.wait_for_llm = orig["ext_wait"]
+        summarizer_agent.wait_for_llm = orig["sum_wait"]
+        triple_extractor.wait_for_llm = orig["tr_wait"]
+        gap_detection_agent.wait_for_llm = orig["gap_wait"]
         gap_detection_agent._compute_missing_edges_from_neo4j = orig["gap_edges"]
-        critic_agent.sync_wait_for_groq = orig["crit_wait"]
-        comparison_agent.sync_wait_for_groq = orig["comp_wait"]
-        literature_review_agent.sync_wait_for_groq = orig["lit_wait"]
+        critic_agent.sync_wait_for_llm = orig["crit_wait"]
+        comparison_agent.sync_wait_for_llm = orig["comp_wait"]
+        literature_review_agent.sync_wait_for_llm = orig["lit_wait"]
         summarizer_agent._bart_summarize = orig["bart"]
-        orchestrator_agent.notify_groq_complete = orig["notify"]
+        orchestrator_agent.notify_llm_complete = orig["notify"]
 
     grouped: Dict[str, Dict[str, List[float]]] = {}
     for rec in stage_records:
@@ -223,7 +223,7 @@ async def run_cost_eval(
         agg[stage_name] = {"avg_duration_ms": d_ms, "avg_tokens": toks}
         rows.append([stage_name, f"{d_ms:.2f}", f"{toks:.1f}"])
 
-    table_md = format_markdown_table(["Stage", "Avg Duration (ms)", "Avg Groq Tokens"], rows)
+    table_md = format_markdown_table(["Stage", "Avg Duration (ms)", "Avg OpenRouter Tokens"], rows)
     return {
         "metadata": build_provenance_metadata(
             suite="cost",

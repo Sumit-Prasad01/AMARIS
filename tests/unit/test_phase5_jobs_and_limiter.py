@@ -15,7 +15,7 @@ from api.deps import get_current_user
 from api.main import app
 from src.research_intelligence_system import worker
 from src.research_intelligence_system.agents import orchestrator_agent
-from src.research_intelligence_system.core import groq_limiter
+from src.research_intelligence_system.core import llm_limiter
 from src.research_intelligence_system.database.database import get_db
 from src.research_intelligence_system.services import redis_service
 from tests.fakes import FakeRedis
@@ -33,7 +33,7 @@ class _Clock:
 
 
 @pytest.mark.asyncio
-async def test_shared_redis_groq_limiter_across_two_workers(monkeypatch) -> None:
+async def test_shared_redis_llm_limiter_across_two_workers(monkeypatch) -> None:
     shared_redis = FakeRedis()
     clock = _Clock(now=2000.0)
 
@@ -48,20 +48,20 @@ async def test_shared_redis_groq_limiter_across_two_workers(monkeypatch) -> None
 
     monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
 
-    worker_a = groq_limiter.GroqRateLimiter(redis_getter=_get_shared, clock=clock.time)
-    worker_b = groq_limiter.GroqRateLimiter(redis_getter=_get_shared, clock=clock.time)
-    model = "llama-3.1-8b-instant"  # TPM budget = 5100
+    worker_a = llm_limiter.LLMRateLimiter(redis_getter=_get_shared, clock=clock.time)
+    worker_b = llm_limiter.LLMRateLimiter(redis_getter=_get_shared, clock=clock.time)
+    model = "openrouter/free"  # TPM budget = 20000
 
-    await worker_a.wait_for_budget(model, "extraction", estimated_tokens=4000)
+    await worker_a.wait_for_budget(model, "extraction", estimated_tokens=18000)
     await worker_a.async_notify_complete()
 
-    # Worker B sees Worker A's 4000-token reservation + recent completion in FakeRedis
-    await worker_b.wait_for_budget(model, "lit_review_generate", estimated_tokens=2000)
+    # Worker B sees Worker A's 18000-token reservation + recent completion in FakeRedis
+    await worker_b.wait_for_budget(model, "lit_review_generate", estimated_tokens=3000)
     assert len(sleeps) >= 1
     assert sum(sleeps) >= 60.0
 
     # Check shared sorted set recorded both calls
-    entries = await shared_redis.zrange(f"groq:usage:{model}", 0, -1, withscores=True)
+    entries = await shared_redis.zrange(f"llm:usage:{model}", 0, -1, withscores=True)
     assert len(entries) >= 1
 
 
@@ -156,7 +156,7 @@ async def test_orchestrator_checkpoint_resume_and_force(monkeypatch) -> None:
     )
     monkeypatch.setattr(orchestrator_agent, "get_comparison", lambda *_a: _async_val(None))
     monkeypatch.setattr(orchestrator_agent, "get_literature_review", lambda *_a: _async_val(None))
-    monkeypatch.setattr(orchestrator_agent, "notify_groq_complete", lambda: None)
+    monkeypatch.setattr(orchestrator_agent, "notify_llm_complete", lambda: None)
 
     fake_redis = FakeRedis()
     monkeypatch.setattr(redis_service, "get_redis", lambda: _async_val(fake_redis))
@@ -391,7 +391,7 @@ async def test_cancel_between_stages_and_durable_routes(monkeypatch) -> None:
     )
 
     async def _get_chat(_db, req_cid, _uid):
-        return SimpleNamespace(id=uuid.UUID(req_cid), llm_id="llama-3.1-8b-instant")
+        return SimpleNamespace(id=uuid.UUID(req_cid), llm_id="openrouter/free")
 
     async def _async_val(v):
         return v

@@ -18,7 +18,7 @@ async def create_chat(
     db: AsyncSession,
     user_id: str,
     title: str = "New Chat",
-    llm_id: str = "llama-3.1-8b-instant",
+    llm_id: str = "openrouter/free",
     allow_search: bool = False,
 ) -> Chat:
     chat = Chat(

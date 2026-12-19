@@ -9,9 +9,9 @@ import json
 import re
 from typing import Any, Dict, List, TypedDict
 
-from langchain_groq import ChatGroq
+from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
-from src.research_intelligence_system.core.groq_limiter import wait_for_groq
+from src.research_intelligence_system.core.llm_limiter import wait_for_llm
 
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
@@ -39,8 +39,8 @@ class TripleState(TypedDict):
 
 
 # ── LLM ──────────────────────────────────────────────────────────────────────
-def _get_llm(llm_id: str) -> ChatGroq:
-    return ChatGroq(model="openai/gpt-oss-120b", temperature=0, max_tokens=4000)
+def _get_llm(llm_id: str) -> OpenRouterChatModel:
+    return load_llm(model="openrouter/free", temperature=0, max_tokens=4000)
 
 
 def _clean_entity_name(name: str) -> str:
@@ -396,15 +396,15 @@ _graph = _build_graph()
 
 # ── Public API ────────────────────────────────────────────────────────────────
 class TripleExtractor:
-    def __init__(self, llm_id: str = "llama-3.3-70b-versatile"):
+    def __init__(self, llm_id: str = "openrouter/free"):
         self.llm_id = llm_id
 
     async def extract(self, paper_id: str, sections: Dict, entities: Dict) -> List[Dict]:
-        await wait_for_groq("openai/gpt-oss-120b", "triples")
+        await wait_for_llm("openrouter/free", "triples")
 
         initial_state: TripleState = {
             "paper_id": paper_id,
-            "llm_id": "openai/gpt-oss-120b",
+            "llm_id": "openrouter/free",
             "sections": sections,
             "entities": entities,
             "triples": [],

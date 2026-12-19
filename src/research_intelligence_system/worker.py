@@ -139,7 +139,7 @@ async def run_analysis(job_id: str, worker_id: Optional[str] = None) -> Dict[str
         payload = job.payload or {}
         chat_id = str(job.chat_id)
         paper_ids = list(payload.get("paper_ids", []))
-        llm_id = str(payload.get("llm_id") or "llama-3.3-70b-versatile")
+        llm_id = str(payload.get("llm_id") or "openrouter/free")
         resume = bool(payload.get("resume", True))
         force = bool(payload.get("force", False))
 

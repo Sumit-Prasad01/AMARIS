@@ -352,6 +352,9 @@ def _render_overview_tab(
                         img_bytes = fetch_figure_png(backend_url, headers, chat_id, paper_id, f_id)
                         if img_bytes:
                             st.image(img_bytes, caption=f"Page {f_page}", use_container_width=True)
+                    desc = str(fig.get("description") or "").strip()
+                    if desc:
+                        st.caption(desc)
 
         # ── Similar Papers ────────────────────────────────────────────────────
         if similar:

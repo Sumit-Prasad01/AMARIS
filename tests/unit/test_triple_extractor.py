@@ -91,7 +91,7 @@ async def test_triple_extractor_extract_with_fake_llm(monkeypatch) -> None:
     async def _noop_wait(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(triple_extractor, "wait_for_groq", _noop_wait)
+    monkeypatch.setattr(triple_extractor, "wait_for_llm", _noop_wait)
     monkeypatch.setattr(triple_extractor, "_get_llm", lambda _llm_id: fake_llm)
 
     triples = await triple_extractor.TripleExtractor().extract(

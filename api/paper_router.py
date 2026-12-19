@@ -439,6 +439,7 @@ async def get_analysis(
                         "width": f.width,
                         "height": f.height,
                         "has_image": bool(f.image_path),
+                        "description": getattr(f, "ocr_text", "") or "",
                     }
                     for f in figs
                 ],
