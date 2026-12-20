@@ -215,16 +215,18 @@ All routes below are prefixed with `/api/v1`. Protected routes require `Authoriz
 | `GET` / `DELETE` | `/auth/session/{session_id}` | Single-use UA-bound session restore or remove Redis session data. |
 | `POST` / `GET` | `/chats` | Create or list the current user's chats. |
 | `GET` | `/chats/{chat_id}/history` | Load persisted messages. |
-| `PATCH` / `DELETE` | `/chats/{chat_id}` | Rename or remove a chat. |
+| `PATCH` / `DELETE` | `/chats/{chat_id}` | Rename, update per-chat `llm_id`/`allow_search`, or remove a chat. |
 | `POST` | `/chats/{chat_id}/upload` | Upload one PDF cleanly via streaming and enqueue a durable `ingest` job. |
 | `GET` | `/chats/{chat_id}/status` | Read durable ingestion job status and uploaded paper IDs from PostgreSQL. |
 | `POST` | `/chats/{chat_id}/analyze` | Enqueue durable multi-agent analysis (`?resume=true&force=false`). |
 | `POST` | `/chats/{chat_id}/analysis/cancel` | Request cooperative cancellation between stages for an active analysis job. |
 | `GET` | `/chats/{chat_id}/analysis-status` | Read durable analysis status plus persisted per-stage timings and LLM token usage (`stages`). |
 | `GET` | `/chats/{chat_id}/analysis` | Return persisted per-paper (`summary_sentence_support` included) and cross-paper outputs. |
-| `GET` | `/chats/{chat_id}/graph` | Return chat-scoped Neo4j nodes and edges with optional `paper_id`, `min_confidence`, and `limit` filters. |
+| `GET` | `/chats/{chat_id}/graph` | Return chat-scoped Neo4j nodes and edges with optional `paper_id`, `min_confidence`, `limit`, and `include_citations` filters. |
 | `GET` | `/chats/{chat_id}/graph/evolution` | Return the `GraphSnapshot` evolution curve and aggregate velocity stats. |
 | `GET` | `/chats/{chat_id}/graph/persistent-gaps` | Return gaps persisting across snapshots (`?min_appearances=2`) with evidence scores and supporting papers. |
+| `GET` | `/chats/{chat_id}/papers/{paper_id}/references` | Return parsed and resolved bibliographic references (with cross-links to uploaded papers). |
+| `DELETE` | `/chats/{chat_id}/papers/{paper_id}` | Remove an individual paper from PostgreSQL, Qdrant, Neo4j, retriever cache, and disk. |
 | `GET` | `/chats/{chat_id}/papers/{paper_id}/page/{page_number}.png` | Render an authenticated 1-indexed PDF page PNG via PyMuPDF with optional `?highlight=` text highlighting. |
 | `GET` | `/chats/{chat_id}/papers/{paper_id}/figures/{figure_id}.png` | Serve an authenticated extracted embedded figure PNG for the paper. |
 | `POST` | `/chats/{chat_id}/message` | Get a complete QA answer with inline `[n]` citations and `sources`. |

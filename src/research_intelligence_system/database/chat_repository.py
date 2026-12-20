@@ -59,6 +59,26 @@ async def update_chat_title(db: AsyncSession, chat_id: str, title: str) -> None:
     await db.commit()
 
 
+async def update_chat_settings(
+    db: AsyncSession,
+    chat_id: str,
+    title: Optional[str] = None,
+    llm_id: Optional[str] = None,
+    allow_search: Optional[bool] = None,
+) -> None:
+    values: Dict[str, Any] = {}
+    if title is not None:
+        values["title"] = title
+    if llm_id is not None:
+        values["llm_id"] = llm_id
+    if allow_search is not None:
+        values["allow_search"] = allow_search
+    if not values:
+        return
+    await db.execute(update(Chat).where(Chat.id == uuid.UUID(chat_id)).values(**values))
+    await db.commit()
+
+
 async def delete_chat(db: AsyncSession, chat_id: str, user_id: str) -> bool:
     """Soft delete — sets is_deleted=True instead of removing the row."""
     result = await db.execute(

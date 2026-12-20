@@ -35,7 +35,9 @@ class ChatMessageRequest(BaseModel):
 
 
 class ChatUpdateRequest(BaseModel):
-    title: str
+    title: Optional[str] = None
+    llm_id: Optional[str] = None
+    allow_search: Optional[bool] = None
 
 
 # ── Graph & Evolution Schemas ─────────────────────────────────────────────────

@@ -39,6 +39,7 @@ from src.research_intelligence_system.database.job_repository import (
     request_job_cancel,
 )
 from src.research_intelligence_system.database.paper_repository import (
+    delete_paper_analysis,
     get_comparison,
     get_latest_analysis_run_with_stages,
     get_literature_review,
@@ -47,6 +48,8 @@ from src.research_intelligence_system.database.paper_repository import (
     get_paper_by_hash,
     get_paper_figures,
     get_paper_references,
+    get_paper_tables,
+    get_snapshots,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import chat_id_var
@@ -416,6 +419,7 @@ async def get_analysis(
     for a in analyses:
         figs = await get_paper_figures(db, str(a.id)) if db is not None else []
         refs = await get_paper_references(db, str(a.id)) if db is not None else []
+        tbls = await get_paper_tables(db, str(a.id)) if db is not None else []
         resolved_count = sum(1 for r in refs if r.resolved)
         paper_list.append(
             {
@@ -435,6 +439,16 @@ async def get_analysis(
                 "hallucinated_sentences": a.hallucinated_sentences,
                 "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
                 "references": [_serialize_reference(r) for r in refs],
+                "tables": [
+                    {
+                        "id": str(t.id),
+                        "page": t.page,
+                        "caption": t.caption or "",
+                        "rows": t.rows or [],
+                        "markdown": t.markdown or "",
+                    }
+                    for t in tbls
+                ],
                 "reference_stats": {
                     "total": len(refs),
                     "resolved": resolved_count,
@@ -456,8 +470,28 @@ async def get_analysis(
             }
         )
 
+    snapshots = await get_snapshots(db, chat_id) if db is not None else []
+    evolution_curve = [
+        {
+            "order": s.snapshot_order,
+            "paper_id": str(s.paper_id),
+            "year": s.paper_year or 0,
+            "nodes": s.node_count or 0,
+            "edges": s.edge_count or 0,
+            "gaps": s.gap_count or 0,
+            "node_delta": s.node_delta or 0,
+            "edge_delta": s.edge_delta or 0,
+            "gaps_closed": s.gaps_closed or 0,
+            "gaps_opened": s.gaps_opened or 0,
+            "closure_rate": float(s.closure_rate or 0.0),
+            "velocity": float(s.velocity or 0.0),
+        }
+        for s in snapshots
+    ]
+
     return {
         "papers": paper_list,
+        "evolution": {"curve": evolution_curve},
         "comparison": {
             "comparison_table": comparison.comparison_table if comparison else {},
             "ranking": comparison.ranking if comparison else [],
@@ -535,6 +569,57 @@ async def get_paper_refs(
         "resolution_rate": round(resolved / len(refs), 4) if refs else 0.0,
         "references": [_serialize_reference(r) for r in refs],
     }
+
+
+@router.delete("/{chat_id}/papers/{paper_id}")
+async def remove_paper(
+    chat_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Remove an individual paper from a chat (Postgres, Qdrant, Neo4j, disk)."""
+    await _get_owned_chat(db, chat_id, user)
+    try:
+        uuid.UUID(paper_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid paper_id.")
+
+    paper = await get_paper_analysis(db, paper_id)
+    if not paper or str(paper.chat_id) != str(chat_id):
+        raise HTTPException(404, "Paper not found.")
+
+    pdf_path = _resolve_paper_pdf_path(chat_id, paper.filename)
+    ok = await delete_paper_analysis(db, chat_id, paper_id)
+    if not ok:
+        raise HTTPException(404, "Paper not found.")
+
+    # Best-effort cleanup across Qdrant, Neo4j, retriever cache, and disk
+    try:
+        from src.research_intelligence_system.rag.vector_store import _store
+
+        await asyncio.to_thread(_store.delete_by_paper, paper_id)
+    except Exception as exc:
+        logger.warning(f"[PAPER DELETE] Qdrant cleanup skipped for {paper_id}: {exc}")
+
+    try:
+        from src.research_intelligence_system.knowledge_graph.neo4j_service import Neo4jService
+
+        await asyncio.to_thread(lambda: Neo4jService().delete_paper_graph(paper_id))
+    except Exception as exc:
+        logger.warning(f"[PAPER DELETE] Neo4j cleanup skipped for {paper_id}: {exc}")
+
+    try:
+        from src.research_intelligence_system.rag.retriever import invalidate_retriever_cache
+
+        invalidate_retriever_cache(chat_id)
+    except Exception as exc:
+        logger.warning(f"[PAPER DELETE] retriever cache invalidation skipped: {exc}")
+
+    if pdf_path:
+        _remove_file_quietly(pdf_path)
+
+    return {"deleted": True, "paper_id": paper_id, "chat_id": chat_id}
 
 
 @router.get("/{chat_id}/papers/{paper_id}/page/{page_number}.png")

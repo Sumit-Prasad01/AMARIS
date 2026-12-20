@@ -5,10 +5,14 @@ from typing import Optional
 
 import streamlit as st
 
+from frontend import state
+from frontend.api_client import invalidate_data_caches
+
 
 def render_sidebar(
     llm_options: list,
     api_fn,
+    on_settings_change=None,
 ) -> Optional[str]:
     """
     Render sidebar. Returns action string ("__new__", "__select__<cid>",
@@ -37,11 +41,11 @@ def render_sidebar(
         st.markdown(
             f"<div style='font-size:0.8rem;color:#8888aa;padding:0 0 12px'>"
             f"Signed in as <b style='color:#a5b4fc'>"
-            f"{st.session_state.user}</b></div>",
+            f"{state.get_user()}</b></div>",
             unsafe_allow_html=True,
         )
 
-        # ── Settings ───────────────────────────────────────────────────────
+        # ── Settings (synced per active chat when changed) ───────────────────
         _labels = {
             "openrouter/free": "OpenRouter Free (Auto VLM Router)",
             "nvidia/nemotron-3.5-super-vl:free": "Nemotron 3.5 Super VL (1M ctx, free)",
@@ -51,14 +55,36 @@ def render_sidebar(
                 "Nemotron 3 Nano Omni 30B (256K ctx, free)"
             ),
         }
+        cur_cid = state.get_current_chat_id()
+        chats = state.get_chats()
+        active_chat = chats.get(cur_cid) if cur_cid else None
+        prev_llm = state.get_llm_id(llm_options[0])
+        prev_search = state.get_allow_search()
+
+        def _persist_settings() -> None:
+            if cur_cid and active_chat and callable(on_settings_change):
+                on_settings_change(cur_cid, state.get_llm_id(llm_options[0]), state.get_allow_search())
+
+        options = list(llm_options)
+        if prev_llm not in options:
+            options.insert(0, prev_llm)
         st.selectbox(
             "Model",
-            llm_options,
-            key="llm_id",
+            options,
+            key=state.SessionKeys.LLM_ID,
             format_func=lambda mid: _labels.get(mid, mid),
             label_visibility="collapsed",
+            on_change=_persist_settings,
         )
-        st.toggle("🌐 Web Search", key="allow_search")
+        st.toggle(
+            "🌐 Web Search",
+            key=state.SessionKeys.ALLOW_SEARCH,
+            on_change=_persist_settings,
+        )
+        if active_chat:
+            active_chat["llm_id"] = prev_llm
+            active_chat["allow_search"] = prev_search
+            st.caption(f"Chat model: `{active_chat.get('llm_id', prev_llm)}`")
         st.divider()
 
         # ── Actions ────────────────────────────────────────────────────────
@@ -74,21 +100,11 @@ def render_sidebar(
                 api_fn(
                     "post",
                     "/auth/logout",
-                    json={"refresh_token": st.session_state.get("refresh_token")},
+                    json={"refresh_token": state.get_refresh_token()},
                     show_error=False,
                 )
-                st.session_state.update(
-                    {
-                        "token": None,
-                        "refresh_token": None,
-                        "user": None,
-                        "chats": {},
-                        "chats_loaded": False,
-                        "current_chat_id": None,
-                        "analysis_cache": {},
-                        "_export_zip_cache": None,
-                    }
-                )
+                invalidate_data_caches()
+                state.clear_auth(expired=False)
                 st.query_params.clear()
                 st.rerun()
 
@@ -102,9 +118,19 @@ def render_sidebar(
             unsafe_allow_html=True,
         )
 
+        chat_filter = st.text_input(
+            "Filter chats",
+            placeholder="Filter chats …",
+            label_visibility="collapsed",
+            key="sidebar_chat_filter",
+        ).strip().lower()
+
         to_delete = None
-        for cid, chat in list(st.session_state.chats.items()):
-            is_active = cid == st.session_state.current_chat_id
+        active_id = state.get_current_chat_id()
+        for cid, chat in list(state.get_chats().items()):
+            if chat_filter and chat_filter not in str(chat.get("title") or "").lower():
+                continue
+            is_active = cid == active_id
             is_analyzed = chat.get("analyzed", False)
             is_ready = chat.get("ready", False)
 

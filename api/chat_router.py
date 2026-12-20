@@ -24,6 +24,7 @@ from src.research_intelligence_system.database.chat_repository import (
     delete_chat,
     get_chat,
     get_user_chats,
+    update_chat_settings,
     update_chat_title,
 )
 from src.research_intelligence_system.database.database import get_db
@@ -76,6 +77,7 @@ async def create_new_chat(
         "id": str(chat.id),
         "title": chat.title,
         "llm_id": chat.llm_id,
+        "allow_search": bool(getattr(chat, "allow_search", False)),
         "created_at": str(chat.created_at),
     }
 
@@ -87,7 +89,13 @@ async def list_chats(
 ):
     chats = await get_user_chats(db, user["sub"])
     return [
-        {"id": str(c.id), "title": c.title, "llm_id": c.llm_id, "updated_at": str(c.updated_at)}
+        {
+            "id": str(c.id),
+            "title": c.title,
+            "llm_id": c.llm_id,
+            "allow_search": bool(getattr(c, "allow_search", False)),
+            "updated_at": str(c.updated_at),
+        }
         for c in chats
     ]
 
@@ -110,8 +118,22 @@ async def rename_chat(
     db: AsyncSession = Depends(get_db),
 ):
     await _get_owned_chat(db, chat_id, user)
-    await update_chat_title(db, chat_id, req.title)
-    return {"message": "Updated."}
+    if req.llm_id is None and req.allow_search is None and req.title is not None:
+        await update_chat_title(db, chat_id, req.title)
+    else:
+        await update_chat_settings(
+            db,
+            chat_id,
+            title=req.title,
+            llm_id=req.llm_id,
+            allow_search=req.allow_search,
+        )
+    return {
+        "message": "Updated.",
+        "title": req.title,
+        "llm_id": req.llm_id,
+        "allow_search": req.allow_search,
+    }
 
 
 @router.delete("/{chat_id}")

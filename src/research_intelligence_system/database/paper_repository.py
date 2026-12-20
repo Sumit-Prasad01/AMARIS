@@ -51,6 +51,18 @@ async def get_paper_analysis(db: AsyncSession, paper_id: str) -> Optional[PaperA
     return await db.scalar(select(PaperAnalysis).where(PaperAnalysis.id == uuid.UUID(paper_id)))
 
 
+async def delete_paper_analysis(db: AsyncSession, chat_id: str, paper_id: str) -> bool:
+    """Hard-delete one paper analysis (cascading triples, tables, figures, references)."""
+    result = await db.execute(
+        delete(PaperAnalysis).where(
+            PaperAnalysis.id == uuid.UUID(paper_id),
+            PaperAnalysis.chat_id == uuid.UUID(chat_id),
+        )
+    )
+    await db.commit()
+    return (result.rowcount or 0) > 0
+
+
 async def update_paper_analysis(
     db: AsyncSession,
     paper_id: str,

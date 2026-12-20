@@ -1,6 +1,6 @@
 """
 app.py — Main Streamlit entrypoint
-Modular single-page UI: auth → sidebar → upload → analysis → chat
+Modular single-page UI: auth → sidebar → upload → non-blocking fragments → analysis → chat
 """
 
 from __future__ import annotations
@@ -9,31 +9,36 @@ import html
 import json
 import re
 import sys
-import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 _ROOT = str(Path(__file__).resolve().parent.parent)
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-import requests  # noqa: E402
 import sseclient  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from src.research_intelligence_system.config.settings import settings  # noqa: E402
-from src.research_intelligence_system.constants import (  # noqa: E402
-    LLM_OPTIONS,
-    MAX_POLLS,
-    POLL_INTERVAL,
-)
+from src.research_intelligence_system.constants import LLM_OPTIONS  # noqa: E402
 
-from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
+from frontend import state  # noqa: E402
+from frontend.state import filter_chat_messages  # noqa: E402
 from frontend.analysis_ui import render_analysis  # noqa: E402
+from frontend.api_client import (  # noqa: E402
+    api_request,
+    auth_headers,
+    fetch_analysis_cached,
+    fetch_chats_cached,
+    get_http_session,
+    invalidate_data_caches,
+    refresh_access_token,
+)
 from frontend.auth_ui import render_login_page  # noqa: E402
 from frontend.export_ui import clean_paper_name  # noqa: E402
 from frontend.page_viewer import render_view_page_button  # noqa: E402
 from frontend.sidebar_ui import render_sidebar  # noqa: E402
+from frontend.styles import GLOBAL_CSS, THINKING_HTML  # noqa: E402
 
 BACKEND = settings.BACKEND_ORIGIN_URL
 
@@ -46,20 +51,17 @@ st.set_page_config(
 st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
 
 
-@st.cache_resource
-def _http_session() -> requests.Session:
-    return requests.Session()
-
-
 # ── Session init ──────────────────────────────────────────────────────────────
 def _restore_session(sid: str) -> bool:
     try:
-        r = _http_session().get(f"{BACKEND}/auth/session/{sid}", timeout=5)
+        r = get_http_session().get(f"{BACKEND}/auth/session/{sid}", timeout=5)
         if r.status_code == 200:
             data = r.json()
-            st.session_state.token = data["token"]
-            st.session_state.refresh_token = data.get("refresh_token")
-            st.session_state.user = data["user"]
+            state.set_auth(
+                token=data["token"],
+                refresh_token=data.get("refresh_token"),
+                user=data["user"],
+            )
             st.query_params.pop("sid", None)
             return True
     except Exception:
@@ -69,21 +71,8 @@ def _restore_session(sid: str) -> bool:
 
 
 def _init() -> None:
-    defaults = {
-        "token": None,
-        "refresh_token": None,
-        "user": None,
-        "current_chat_id": None,
-        "chats": {},
-        "chats_loaded": False,
-        "llm_id": LLM_OPTIONS[0],
-        "allow_search": False,
-        "analysis_cache": {},
-    }
-    for k, v in defaults.items():
-        st.session_state.setdefault(k, v)
-
-    if not st.session_state.token:
+    state.init_state(LLM_OPTIONS[0])
+    if not state.get_token():
         sid = st.query_params.get("sid")
         if sid:
             _restore_session(sid)
@@ -92,84 +81,82 @@ def _init() -> None:
 _init()
 
 
-# ── API helper ────────────────────────────────────────────────────────────────
-def _headers() -> Dict:
-    return {"Authorization": f"Bearer {st.session_state.token}"}
+def _api(method: str, path: str, show_error: bool = True, **kw: Any):
+    return api_request(BACKEND, method, path, show_error=show_error, **kw)
 
 
-def _refresh_access_token() -> bool:
-    refresh_tok = st.session_state.get("refresh_token")
-    if not refresh_tok:
-        return False
-    try:
-        r = _http_session().post(
-            f"{BACKEND}/auth/refresh",
-            json={"refresh_token": refresh_tok},
-            timeout=10,
-        )
-        if r.status_code == 200:
-            data = r.json()
-            st.session_state.token = data["access_token"]
-            st.session_state.refresh_token = data.get("refresh_token", refresh_tok)
-            return True
-    except Exception:
-        pass
-    st.session_state.token = None
-    st.session_state.refresh_token = None
-    return False
-
-
-def _api(method: str, path: str, show_error: bool = True, **kw):
-    session = _http_session()
-    try:
-        r = getattr(session, method)(f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw)
-        if r.status_code == 401 and _refresh_access_token():
-            r = getattr(session, method)(f"{BACKEND}{path}", headers=_headers(), timeout=60, **kw)
-        return r
-    except Exception as e:
-        if show_error:
-            st.error(f"Connection error: {e}")
-        return None
+def _stage_badge(status: str) -> str:
+    return {
+        "succeeded": "✅",
+        "complete": "✅",
+        "skipped": "⏭️",
+        "running": "⏳",
+        "failed": "❌",
+        "cancelled": "🛑",
+    }.get(status, "○")
 
 
 # ── Chat management ───────────────────────────────────────────────────────────
-def _sync_chat_status(cid: str, chat: Dict) -> None:
+def _sync_chat_status(cid: str, chat: Dict[str, Any]) -> None:
     if chat.get("ready") and chat.get("analyzed"):
         return
     r2 = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
     if r2 and r2.status_code == 200:
-        status = r2.json().get("status", "")
+        data = r2.json()
+        status = data.get("status", "")
         if status == "complete":
             chat["ready"] = chat["analyzed"] = True
             return
-        if status in ("running", "pending", "ready"):
+        if status in ("running", "pending"):
+            chat["ready"] = True
+            state.set_poll_analysis_chat_id(cid)
+            return
+        if status == "failed":
+            chat["ready"] = True
+            if data.get("error"):
+                chat["analysis_error"] = data["error"]
+            return
+        if status == "ready":
             chat["ready"] = True
             return
     if not chat.get("ready"):
         r3 = _api("get", f"/chats/{cid}/status", show_error=False)
-        if r3 and r3.status_code == 200 and r3.json().get("status") == "ready":
-            chat["ready"] = True
+        if r3 and r3.status_code == 200:
+            s = r3.json().get("status", "")
+            if s == "ready":
+                chat["ready"] = True
+            elif s == "processing":
+                state.set_poll_ingest_chat_id(cid)
 
 
 def _load_chats() -> None:
-    r = _api("get", "/chats", show_error=False)
-    if not r or r.status_code != 200:
+    tok = state.get_token()
+    if not tok:
         return
-    for c in r.json():
+    items = fetch_chats_cached(BACKEND, tok)
+    if items is None:
+        return
+    chats = state.get_chats()
+    for c in items:
         cid = c["id"]
-        if cid not in st.session_state.chats:
-            st.session_state.chats[cid] = {
+        if cid not in chats:
+            chats[cid] = {
                 "title": c["title"],
                 "messages": [],
                 "ready": False,
                 "analyzed": False,
-                "llm_id": c["llm_id"],
+                "llm_id": c.get("llm_id", LLM_OPTIONS[0]),
+                "allow_search": bool(c.get("allow_search", False)),
             }
-        elif c["title"] != "New Chat":
-            st.session_state.chats[cid]["title"] = c["title"]
-
-        _sync_chat_status(cid, st.session_state.chats[cid])
-    st.session_state.chats_loaded = True
+        else:
+            if c["title"] != "New Chat":
+                chats[cid]["title"] = c["title"]
+            chats[cid]["llm_id"] = c.get("llm_id", chats[cid].get("llm_id", LLM_OPTIONS[0]))
+            chats[cid]["allow_search"] = bool(
+                c.get("allow_search", chats[cid].get("allow_search", False))
+            )
+        _sync_chat_status(cid, chats[cid])
+    state.set_chats_loaded(True)
 
 
 def _new_chat() -> None:
@@ -178,36 +165,45 @@ def _new_chat() -> None:
         "/chats",
         json={
             "title": "New Chat",
-            "llm_id": st.session_state.llm_id,
-            "allow_search": st.session_state.allow_search,
+            "llm_id": state.get_llm_id(LLM_OPTIONS[0]),
+            "allow_search": state.get_allow_search(),
         },
     )
     if r and r.status_code == 201:
         data = r.json()
         cid = data["id"]
-        st.session_state.chats[cid] = {
+        state.get_chats()[cid] = {
             "title": data["title"],
             "messages": [],
             "ready": False,
             "analyzed": False,
             "llm_id": data["llm_id"],
+            "allow_search": bool(data.get("allow_search", False)),
         }
-        st.session_state.current_chat_id = cid
+        state.set_current_chat_id(cid)
+        invalidate_data_caches()
         st.rerun()
 
 
 def _delete_chat(cid: str) -> None:
     _api("delete", f"/chats/{cid}")
-    st.session_state.chats.pop(cid, None)
-    st.session_state.analysis_cache.pop(cid, None)
-    if st.session_state.current_chat_id == cid:
-        st.session_state.current_chat_id = None
+    state.get_chats().pop(cid, None)
+    state.invalidate_chat_analysis(cid)
+    if state.get_current_chat_id() == cid:
+        state.set_current_chat_id(None)
+    if state.get_poll_analysis_chat_id() == cid:
+        state.set_poll_analysis_chat_id(None)
+    if state.get_poll_ingest_chat_id() == cid:
+        state.set_poll_ingest_chat_id(None)
+    invalidate_data_caches()
     st.rerun()
 
 
 def _switch_chat(cid: str) -> None:
-    st.session_state.current_chat_id = cid
-    chat = st.session_state.chats[cid]
+    state.set_current_chat_id(cid)
+    chat = state.get_chats()[cid]
+    state.set_llm_id(chat.get("llm_id", LLM_OPTIONS[0]))
+    state.set_allow_search(bool(chat.get("allow_search", False)))
     if not chat["messages"]:
         r = _api("get", f"/chats/{cid}/history")
         if r and r.status_code == 200:
@@ -216,8 +212,38 @@ def _switch_chat(cid: str) -> None:
     st.rerun()
 
 
+def _update_chat_settings(cid: str, llm_id: str, allow_search: bool) -> None:
+    chat = state.get_chats().get(cid)
+    if chat is not None:
+        chat["llm_id"] = llm_id
+        chat["allow_search"] = allow_search
+    r = _api(
+        "patch",
+        f"/chats/{cid}",
+        json={"llm_id": llm_id, "allow_search": allow_search},
+        show_error=False,
+    )
+    if r and r.status_code == 200:
+        invalidate_data_caches()
+
+
+def _remove_paper(cid: str, paper_id: str) -> None:
+    r = _api("delete", f"/chats/{cid}/papers/{paper_id}")
+    if r and r.status_code == 200:
+        state.invalidate_chat_analysis(cid)
+        invalidate_data_caches()
+        refreshed = _fetch_analysis(cid, force_refresh=True)
+        chat = state.get_chats().get(cid)
+        if refreshed and refreshed.get("papers"):
+            state.get_analysis_cache()[cid] = refreshed
+        elif chat is not None:
+            chat["analyzed"] = False
+            _sync_chat_status(cid, chat)
+        st.rerun()
+
+
 # ── Upload & analysis ─────────────────────────────────────────────────────────
-def _upload(cid: str, file) -> tuple[str, str]:
+def _upload(cid: str, file) -> Tuple[str, str]:
     r = _api(
         "post",
         f"/chats/{cid}/upload",
@@ -236,64 +262,118 @@ def _upload(cid: str, file) -> tuple[str, str]:
     return "error", detail
 
 
-def _poll_ingest(cid: str) -> str:
-    bar = st.progress(0, text="Processing PDF …")
-    i = 0
-    while True:
-        time.sleep(POLL_INTERVAL)
-        try:
-            r = _api("get", f"/chats/{cid}/status", show_error=False)
-            s = r.json().get("status", "unknown") if r else "unknown"
-        except Exception:
-            s = "unknown"
-        i += 1
-        bar.progress(min(int(i / MAX_POLLS * 100), 95), text=f"⏳ {s} ({i * POLL_INTERVAL:.0f}s)")
-        if s == "ready":
-            bar.progress(100, text="✅ Indexed!")
-            return "ready"
-        if s == "failed":
-            bar.empty()
-            return "failed"
-        if i > MAX_POLLS * 3:
-            bar.empty()
-            return "timeout"
-
-
-def _trigger_analysis(cid: str) -> bool:
-    r = _api("post", f"/chats/{cid}/analyze", show_error=True)
-    if not r or r.status_code != 200:
-        st.error("Failed to start analysis.")
-        return False
-
-    bar = st.progress(0, text="🤖 Running agents …")
-    i = 0
-    while True:
-        time.sleep(3)
-        try:
-            r = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
-            s = r.json().get("status", "unknown") if r else "unknown"
-        except Exception:
-            s = "unknown"
-        i += 1
-        bar.progress(min(int(i / 30 * 100), 95), text=f"🤖 {s} ({i * 3}s)")
-        if s == "complete":
-            bar.progress(100, text="✅ Analysis complete!")
-            return True
-        if s == "failed":
-            bar.empty()
-            st.error("Analysis failed.")
-            return False
-        if i > 80:
-            bar.empty()
-            st.warning("Taking longer than expected — check back soon.")
-            return False
-
-
-def _fetch_analysis(cid: str) -> Optional[Dict]:
-    r = _api("get", f"/chats/{cid}/analysis", show_error=False)
+def _start_analysis(cid: str, resume: bool = True, force: bool = False) -> bool:
+    r = _api(
+        "post",
+        f"/chats/{cid}/analyze",
+        params={"resume": str(resume).lower(), "force": str(force).lower()},
+        show_error=True,
+    )
     if r and r.status_code == 200:
-        return r.json()
-    return None
+        state.set_poll_analysis_chat_id(cid)
+        state.set_last_analysis_error("")
+        chat = state.get_chats().get(cid)
+        if chat is not None:
+            chat.pop("analysis_error", None)
+        return True
+    if r is not None:
+        try:
+            detail = r.json().get("detail", f"HTTP {r.status_code}")
+        except Exception:
+            detail = f"HTTP {r.status_code}"
+        st.error(f"Failed to start analysis: {detail}")
+    return False
+
+
+def _cancel_analysis(cid: str) -> None:
+    r = _api("post", f"/chats/{cid}/analysis/cancel", show_error=True)
+    if r and r.status_code == 200:
+        st.info("Cancellation requested — stopping after the current stage.")
+
+
+def _fetch_analysis(cid: str, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
+    tok = state.get_token()
+    if not tok:
+        return None
+    if force_refresh:
+        fetch_analysis_cached.clear()
+    return fetch_analysis_cached(BACKEND, tok, cid)
+
+
+# ── Non-blocking polling fragments ────────────────────────────────────────────
+@st.fragment(run_every="2s")
+def _ingest_status_fragment(cid: str) -> None:
+    r = _api("get", f"/chats/{cid}/status", show_error=False)
+    if not r or r.status_code != 200:
+        st.caption("⏳ Checking PDF processing status …")
+        return
+    data = r.json()
+    s = data.get("status", "unknown")
+    if s == "ready":
+        chat = state.get_chats().get(cid)
+        if chat is not None:
+            chat["ready"] = True
+        state.set_poll_ingest_chat_id(None)
+        invalidate_data_caches()
+        st.success("✅ PDF indexed and ready!")
+        st.rerun()
+    elif s == "failed":
+        state.set_poll_ingest_chat_id(None)
+        st.error(f"❌ Indexing failed: {data.get('error') or 'unknown error'}")
+        st.rerun()
+    else:
+        st.info("⏳ Indexing PDF in background — you can browse other chats while waiting.")
+
+
+@st.fragment(run_every="3s")
+def _analysis_status_fragment(cid: str) -> None:
+    r = _api("get", f"/chats/{cid}/analysis-status", show_error=False)
+    if not r or r.status_code != 200:
+        st.caption("🤖 Checking analysis progress …")
+        return
+    data = r.json()
+    status = data.get("status", "unknown")
+    stages = data.get("stages") or []
+
+    done_n = sum(1 for stg in stages if stg.get("status") in ("succeeded", "complete", "skipped"))
+    total_n = max(len(stages), 1)
+    if status == "running":
+        st.progress(min(int(done_n / total_n * 100), 95), text=f"🤖 Running analysis ({done_n}/{len(stages)} stages finished)")
+        if stages:
+            with st.expander("Stage progress", expanded=True):
+                for stg in stages[-12:]:
+                    dur = stg.get("duration_ms")
+                    dur_txt = f" ({dur / 1000:.1f}s)" if isinstance(dur, (int, float)) else ""
+                    st.caption(
+                        f"{_stage_badge(str(stg.get('status') or ''))} "
+                        f"`{stg.get('stage', '')}`{dur_txt}"
+                    )
+        if st.button("🛑 Cancel Analysis", key=f"cancel_btn_{cid}"):
+            _cancel_analysis(cid)
+        return
+
+    if status == "complete":
+        chat = state.get_chats().get(cid)
+        if chat is not None:
+            chat["analyzed"] = True
+            chat.pop("analysis_error", None)
+        state.set_poll_analysis_chat_id(None)
+        invalidate_data_caches()
+        data_payload = _fetch_analysis(cid, force_refresh=True)
+        if data_payload:
+            state.get_analysis_cache()[cid] = data_payload
+        st.success("✅ Analysis complete!")
+        st.rerun()
+
+    if status == "failed":
+        err_msg = str(data.get("error") or "Analysis did not complete.")
+        chat = state.get_chats().get(cid)
+        if chat is not None:
+            chat["analysis_error"] = err_msg
+        state.set_poll_analysis_chat_id(None)
+        state.set_last_analysis_error(err_msg)
+        st.error(f"❌ Analysis stopped: {err_msg}")
+        st.rerun()
 
 
 # ── Streaming ─────────────────────────────────────────────────────────────────
@@ -344,16 +424,16 @@ def _stream_answer(
     try:
 
         def _open_stream():
-            return _http_session().post(
+            return get_http_session().post(
                 f"{BACKEND}/chats/{cid}/stream",
-                headers=_headers(),
+                headers=auth_headers(),
                 json={"message": message, "llm_id": llm_id, "allow_search": allow_search},
                 stream=True,
                 timeout=120,
             )
 
         with _open_stream() as resp:
-            if resp.status_code == 401 and _refresh_access_token():
+            if resp.status_code == 401 and refresh_access_token(BACKEND):
                 with _open_stream() as retried:
                     full, sources = _read_sse_stream(retried, placeholder)
             else:
@@ -392,7 +472,7 @@ def _render_sources_expander(chat_id: str, sources: List[Dict], msg_idx: int) ->
             if paper_id and page_num:
                 render_view_page_button(
                     BACKEND,
-                    _headers(),
+                    auth_headers(),
                     chat_id,
                     paper_id,
                     int(page_num),
@@ -404,15 +484,17 @@ def _render_sources_expander(chat_id: str, sources: List[Dict], msg_idx: int) ->
 # ══════════════════════════════════════════════════════════════════════════════
 # MAIN
 # ══════════════════════════════════════════════════════════════════════════════
-if not st.session_state.token:
+if not state.get_token():
+    if state.is_session_expired():
+        st.warning("🔒 Your session expired — please sign in again.")
     render_login_page(BACKEND)
     st.stop()
 
-if not st.session_state.chats_loaded:
+if not state.get_chats_loaded():
     _load_chats()
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
-action = render_sidebar(LLM_OPTIONS, _api)
+action = render_sidebar(LLM_OPTIONS, _api, on_settings_change=_update_chat_settings)
 if action == "__new__":
     _new_chat()
 elif action and action.startswith("__select__"):
@@ -421,7 +503,8 @@ elif action and action.startswith("__delete__"):
     _delete_chat(action.replace("__delete__", ""))
 
 # ── Landing ───────────────────────────────────────────────────────────────────
-if not st.session_state.current_chat_id:
+cid = state.get_current_chat_id()
+if not cid or cid not in state.get_chats():
     st.markdown(
         """
     <div style='display:flex;flex-direction:column;align-items:center;
@@ -447,14 +530,13 @@ if not st.session_state.current_chat_id:
     )
     st.stop()
 
-cid = st.session_state.current_chat_id
-chat = st.session_state.chats[cid]
+chat = state.get_chats()[cid]
 
 # ── Chat title ────────────────────────────────────────────────────────────────
 st.markdown(
     f"<h1 style='font-family:Space Mono,monospace;font-size:1.4rem;"
     f"font-weight:700;letter-spacing:-0.03em;margin-bottom:4px'>"
-    f"{chat['title']}</h1>",
+    f"{html.escape(str(chat['title']))}</h1>",
     unsafe_allow_html=True,
 )
 
@@ -468,26 +550,26 @@ with st.expander("📎 Upload PDF(s)", expanded=not chat["ready"]):
         label_visibility="collapsed",
     )
     if files and st.button("Upload & Process", type="primary"):
+        any_queued = False
         for f in files:
             with st.spinner(f"Uploading {f.name} …"):
                 outcome, detail = _upload(cid, f)
             if outcome == "duplicate":
                 chat["ready"] = True
-                st.info(f"ℹ️ {f.name} is already uploaded in this chat.")
+                st.warning(f"ℹ️ Duplicate skipped: {f.name} is already uploaded in this chat.")
                 continue
             if outcome != "ok":
                 st.error(f"Upload failed ({f.name}): {detail}")
                 continue
-            status = _poll_ingest(cid)
-            if status == "ready":
-                chat["ready"] = True
-                st.success(f"✅ {f.name} indexed successfully!")
-            elif status == "failed":
-                st.error(f"❌ Indexing failed: {f.name}")
-            else:
-                chat["ready"] = True
-                st.warning("Still processing — you can continue.")
-        st.rerun()
+            any_queued = True
+            st.toast(f"Queued {f.name} for indexing.", icon="📄")
+        if any_queued:
+            state.set_poll_ingest_chat_id(cid)
+            invalidate_data_caches()
+            st.rerun()
+
+if state.get_poll_ingest_chat_id() == cid:
+    _ingest_status_fragment(cid)
 
 if not chat["ready"]:
     st.markdown(
@@ -497,37 +579,65 @@ if not chat["ready"]:
     )
     st.stop()
 
-# ── Get Analysis ──────────────────────────────────────────────────────────────
-if not chat.get("analyzed"):
+# ── Run / Resume / Cancel Analysis ────────────────────────────────────────────
+if state.get_poll_analysis_chat_id() == cid:
+    _analysis_status_fragment(cid)
+elif not chat.get("analyzed"):
     st.markdown(
         '<div class="analysis-banner">'
         "✅ Paper ready — run the full multi-agent analysis pipeline to extract "
-        "entities, summaries, research gaps, knowledge graph, comparison, and literature review."
+        "entities, summaries, references, research gaps, knowledge graph, comparison, "
+        "and literature review."
         "</div>",
         unsafe_allow_html=True,
     )
-    if st.button("⬡ Run Analysis", type="primary", use_container_width=True):
-        success = _trigger_analysis(cid)
-        if success:
-            chat["analyzed"] = True
-            data = _fetch_analysis(cid)
-            if data:
-                st.session_state.analysis_cache[cid] = data
-        st.rerun()
+    prev_err = chat.get("analysis_error") or state.get_last_analysis_error()
+    if prev_err:
+        st.warning(f"Previous run stopped: {prev_err}")
+        a1, a2 = st.columns(2)
+        with a1:
+            if st.button("↻ Resume Failed Analysis", type="primary", use_container_width=True):
+                if _start_analysis(cid, resume=True, force=False):
+                    st.rerun()
+        with a2:
+            if st.button("⬡ Rerun From Scratch", use_container_width=True):
+                if _start_analysis(cid, resume=False, force=True):
+                    st.rerun()
+    elif st.button("⬡ Run Analysis", type="primary", use_container_width=True):
+        if _start_analysis(cid, resume=True, force=False):
+            st.rerun()
 
 # ── Analysis results ──────────────────────────────────────────────────────────
 if chat.get("analyzed"):
-    analysis = st.session_state.analysis_cache.get(cid)
+    analysis = state.get_analysis_cache().get(cid)
     if not analysis:
         analysis = _fetch_analysis(cid)
         if analysis:
-            st.session_state.analysis_cache[cid] = analysis
+            state.get_analysis_cache()[cid] = analysis
     if analysis:
-        render_analysis(analysis, backend_url=BACKEND, headers=_headers(), chat_id=cid)
+        render_analysis(
+            analysis,
+            backend_url=BACKEND,
+            headers=auth_headers(),
+            chat_id=cid,
+            on_remove_paper=_remove_paper,
+        )
 
-# ── Chat history ──────────────────────────────────────────────────────────────
+# ── Chat history with search ──────────────────────────────────────────────────
 st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
-for msg_idx, msg in enumerate(chat["messages"]):
+history_query = ""
+if chat["messages"]:
+    history_query = st.text_input(
+        "Search chat history",
+        placeholder="Search messages in this chat …",
+        key=f"{state.SessionKeys.CHAT_SEARCH}_{cid}",
+    )
+
+visible_messages = filter_chat_messages(chat["messages"], history_query)
+if history_query.strip() and not visible_messages:
+    st.caption(f"No messages matching `{history_query.strip()}`.")
+
+for msg_idx, msg in enumerate(visible_messages):
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"], unsafe_allow_html=True)
         if msg["role"] == "assistant":
@@ -548,8 +658,8 @@ if user_input:
         answer, sources = _stream_answer(
             cid,
             user_input,
-            st.session_state.llm_id,
-            st.session_state.allow_search,
+            state.get_llm_id(LLM_OPTIONS[0]),
+            state.get_allow_search(),
         )
 
     chat["messages"].append(

@@ -127,6 +127,7 @@ def render_analysis(
     backend_url: str = "",
     headers: Optional[Dict[str, str]] = None,
     chat_id: str = "",
+    on_remove_paper=None,
 ) -> None:
     papers = analysis.get("papers", [])
     if not papers:
@@ -150,7 +151,9 @@ def render_analysis(
 
     with tab_overview:
         # ── Per-paper sections ────────────────────────────────────────────────
-        _render_overview_tab(analysis, papers, backend_url, headers, chat_id)
+        _render_overview_tab(
+            analysis, papers, backend_url, headers, chat_id, on_remove_paper=on_remove_paper
+        )
 
 
 def _render_overview_tab(
@@ -159,7 +162,33 @@ def _render_overview_tab(
     backend_url: str,
     headers: Optional[Dict[str, str]],
     chat_id: str,
+    on_remove_paper=None,
 ) -> None:
+    # ── At-a-glance per-paper cards ───────────────────────────────────────────
+    if len(papers) >= 1:
+        card_cols = st.columns(min(len(papers), 3))
+        for idx, p in enumerate(papers):
+            cname = html.escape(clean_paper_name(p.get("filename", "Paper"), default="Paper"))
+            q_val = float(p.get("quality_score") or 0.0)
+            f_val = float(p.get("faithfulness_score") if p.get("faithfulness_score") is not None else 1.0)
+            p_gaps = p.get("research_gaps") or []
+            top_gap_raw = ""
+            if p_gaps:
+                first_g = p_gaps[0]
+                top_gap_raw = str(first_g.get("gap") if isinstance(first_g, dict) else first_g)[:100]
+            top_gap_txt = html.escape(top_gap_raw or "No major gaps flagged.")
+            with card_cols[idx % len(card_cols)]:
+                st.markdown(
+                    "<div style='padding:10px 12px;border:1px solid rgba(165,180,252,0.2);"
+                    "border-radius:10px;background:rgba(99,102,241,0.06);margin-bottom:10px'>"
+                    f"<div style='font-weight:600;font-size:0.86rem;margin-bottom:4px'>{cname}</div>"
+                    f"<div style='font-size:0.76rem;color:#a5b4fc;margin-bottom:4px'>"
+                    f"Quality {q_val:.1f}/10 · Faithfulness {f_val:.0%} · {len(p_gaps)} gap(s)</div>"
+                    f"<div style='font-size:0.74rem;color:#9ea0b8'>{top_gap_txt}</div>"
+                    "</div>",
+                    unsafe_allow_html=True,
+                )
+
     # ── Per-paper sections ────────────────────────────────────────────────────
     for p_idx, paper in enumerate(papers):
         fname = paper.get("filename", "Paper")
@@ -177,14 +206,24 @@ def _render_overview_tab(
         similar = paper.get("similar_papers", [])
         clean_name = clean_paper_name(fname, default="Paper")
 
-        # paper header
-        st.markdown(
-            f"<div class='paper-header'>"
-            f"<span style='font-size:1.3rem'>📄</span>"
-            f"<span class='paper-title'>{clean_name}</span>"
-            f"</div>",
-            unsafe_allow_html=True,
-        )
+        # paper header + optional remove control
+        hdr_cols = st.columns([0.88, 0.12])
+        with hdr_cols[0]:
+            st.markdown(
+                f"<div class='paper-header'>"
+                f"<span style='font-size:1.3rem'>📄</span>"
+                f"<span class='paper-title'>{clean_name}</span>"
+                f"</div>",
+                unsafe_allow_html=True,
+            )
+        with hdr_cols[1]:
+            if callable(on_remove_paper) and paper_id and chat_id:
+                if st.button(
+                    "🗑 Remove",
+                    key=f"rm_paper_{chat_id}_{paper_id}",
+                    help=f"Remove {clean_name} from this chat",
+                ):
+                    on_remove_paper(chat_id, paper_id)
 
         # metrics row
         c1, c2, c3 = st.columns(3)
