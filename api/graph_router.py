@@ -57,12 +57,14 @@ def _fetch_graph_sync(
     paper_id: Optional[str],
     min_confidence: Optional[float],
     limit: int,
+    include_citations: bool = True,
 ) -> Dict:
     return Neo4jService().get_chat_graph(
         chat_id=chat_id,
         paper_id=paper_id,
         min_confidence=min_confidence,
         limit=limit,
+        include_citations=include_citations,
     )
 
 
@@ -72,6 +74,7 @@ async def get_graph(
     paper_id: Optional[str] = Query(default=None),
     min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
     limit: int = Query(default=300, ge=1, le=1000),
+    include_citations: bool = Query(default=True),
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -84,7 +87,9 @@ async def get_graph(
             raise HTTPException(400, "Invalid paper_id.")
 
     try:
-        data = await asyncio.to_thread(_fetch_graph_sync, chat_id, paper_id, min_confidence, limit)
+        data = await asyncio.to_thread(
+            _fetch_graph_sync, chat_id, paper_id, min_confidence, limit, include_citations
+        )
     except ServiceUnavailable as exc:
         logger.warning(f"[GRAPH API] Neo4j unavailable: {exc}")
         raise HTTPException(503, "Graph database is temporarily unavailable.")

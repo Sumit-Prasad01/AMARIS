@@ -75,16 +75,19 @@ from src.research_intelligence_system.database.paper_repository import (
     create_stage_run,
     finish_analysis_run,
     finish_stage_run,
+    get_chat_references,
     get_comparison,
     get_literature_review,
     get_paper_analyses,
     get_paper_analysis,
+    get_paper_references,
     save_comparison,
     save_critic_output,
     save_entities,
     save_gaps,
     save_hallucination,
     save_literature_review,
+    save_paper_references,
     save_similar_papers,
     save_summaries,
     save_triples,
@@ -97,6 +100,11 @@ from src.research_intelligence_system.knowledge_graph.graph_evolution_tracker im
 from src.research_intelligence_system.knowledge_graph.triple_extractor import TripleExtractor
 from src.research_intelligence_system.rag.vector_store import _store
 from src.research_intelligence_system.tools.arxiv_service import ArxivService
+from src.research_intelligence_system.tools.reference_parser import (
+    discover_related_papers,
+    parse_references_raw,
+    resolve_references_batch,
+)
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
     begin_stage_usage,
@@ -250,8 +258,22 @@ _ORIG_FETCH_SECTIONS = _fetch_sections
 async def _fetch_similar_papers(
     entities: Dict[str, Any],
     filename: str,
+    resolved_references: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict]:
-    """Fetch similar papers via entity-based arXiv query."""
+    """Discover related papers across arXiv, OpenAlex, and Semantic Scholar."""
+    try:
+        discovered = await discover_related_papers(
+            entities=entities,
+            title=str(entities.get("title") or filename or ""),
+            resolved_references=resolved_references,
+            max_results=8,
+            per_source=5,
+        )
+        if discovered:
+            await asyncio.sleep(_ARXIV_DELAY)
+            return discovered
+    except Exception as e:
+        logger.warning(f"[ORCHESTRATOR] multi-source discovery failed (falling back): {e}")
     try:
         similar = await ArxivService().search_by_entities(
             models=entities.get("models", []),
@@ -745,11 +767,99 @@ async def _run_single_paper(
             output_pointer=f"neo4j:{chat_id}:{paper_id}",
         )
 
-        # ── Stage 8: Similar Papers (arXiv) ──────────────────────────────────
+        # ── Stage 7b: Reference Parsing, Resolution & Citation Graph ─────────
+        async def _stage_references() -> List[Dict[str, Any]]:
+            raw_refs = str(getattr(paper, "references_raw", "") or "")
+            if not raw_refs.strip():
+                return []
+            t = time.monotonic()
+            parsed = parse_references_raw(raw_refs)
+            if not parsed:
+                return []
+            uploaded_meta: List[Dict[str, Any]] = []
+            if db is not None:
+                try:
+                    async with lock:
+                        all_papers = await get_paper_analyses(db, chat_id)
+                    for ap in all_papers:
+                        ents = ap.entities if isinstance(ap.entities, dict) else {}
+                        uploaded_meta.append(
+                            {
+                                "paper_id": str(ap.id),
+                                "filename": ap.filename or "",
+                                "title": ents.get("title") or ap.filename or "",
+                                "doi": ents.get("doi") or "",
+                                "arxiv_id": ents.get("arxiv_id") or "",
+                            }
+                        )
+                except Exception as exc:
+                    logger.warning(f"[REFS] failed loading sibling papers for cross-link: {exc}")
+
+            batch = await resolve_references_batch(
+                parsed,
+                uploaded_papers=uploaded_meta,
+                self_paper_id=paper_id,
+            )
+            refs = batch["references"]
+            if db is not None:
+                async with lock:
+                    await save_paper_references(db, paper_id, chat_id, refs)
+            try:
+                await GraphBuilder().build_citations(chat_id, paper_id, refs)
+            except Exception as exc:
+                logger.warning(f"[REFS] Neo4j citation graph write failed (non-fatal): {exc}")
+            logger.info(
+                f"[ORCHESTRATOR] references done ({time.monotonic() - t:.1f}s) "
+                f"resolved={batch['resolved_count']}/{len(refs)}"
+            )
+            return refs
+
+        async def _skip_references() -> List[Dict[str, Any]]:
+            if db is None:
+                return []
+            try:
+                async with lock:
+                    rows = await get_paper_references(db, paper_id)
+                return [
+                    {
+                        "title": r.title,
+                        "doi": r.doi,
+                        "arxiv_id": r.arxiv_id,
+                        "external_id": r.external_id,
+                        "resolved": r.resolved,
+                        "resolved_source": r.resolved_source,
+                        "linked_paper_id": str(r.linked_paper_id) if r.linked_paper_id else None,
+                    }
+                    for r in rows
+                ]
+            except Exception:
+                return []
+
+        resolved_refs = await _execute_tracked_stage(
+            db,
+            lock,
+            run_id,
+            chat_id,
+            "reference_resolution",
+            _stage_references,
+            paper_id=paper_id,
+            non_fatal=True,
+            default=[],
+            job_id=job_id,
+            completed_keys=completed_keys,
+            skip_value=_skip_references,
+            output_pointer=f"paper_references:{paper_id}",
+        )
+
+        # ── Stage 8: Related Papers (arXiv + OpenAlex + Semantic Scholar) ────
         async def _stage_similar() -> List[Dict]:
             logger.info(f"[ORCHESTRATOR] fetching similar papers paper_id={paper_id}")
             t = time.monotonic()
-            sim = await _fetch_similar_papers(entities, paper.filename or "")
+            sim = await _fetch_similar_papers(
+                entities,
+                paper.filename or "",
+                resolved_references=resolved_refs,
+            )
             async with lock:
                 await save_similar_papers(db, paper_id, sim)
             logger.info(
@@ -1132,10 +1242,31 @@ async def _run_literature_review_node(
         logger.info("[ORCHESTRATOR] literature review")
         t = time.monotonic()
         analyses = await get_paper_analyses(db, state["chat_id"])
+        ref_dicts: List[Dict[str, Any]] = []
+        if db is not None:
+            try:
+                ref_rows = await get_chat_references(db, state["chat_id"])
+                ref_dicts = [
+                    {
+                        "title": r.title,
+                        "authors": r.authors or [],
+                        "year": r.year,
+                        "venue": r.venue,
+                        "doi": r.doi,
+                        "arxiv_id": r.arxiv_id,
+                        "url": r.url,
+                        "resolved": r.resolved,
+                        "resolved_source": r.resolved_source,
+                    }
+                    for r in ref_rows
+                ]
+            except Exception as exc:
+                logger.debug(f"[ORCHESTRATOR] skipping chat refs in lit review: {exc}")
         lit_review = await LiteratureReviewAgent(llm_id=state["llm_id"]).generate(
             chat_id=state["chat_id"],
             analyses=analyses,
             comparison=state.get("comparison", {}),
+            resolved_references=ref_dicts,
         )
         await save_literature_review(
             db,
@@ -1149,6 +1280,7 @@ async def _run_literature_review_node(
             cross_paper_gaps=state["cross_paper_gaps"].get("cross_paper_gaps", []),
             field_level_insight=state["cross_paper_gaps"].get("field_level_insight", ""),
             cross_paper_novelty=state["cross_paper_gaps"].get("overall_novelty_score", 0.0),
+            bibliography=lit_review.get("bibliography", []),
         )
         logger.info(
             f"[ORCHESTRATOR] literature review done ({time.monotonic() - t:.1f}s) "

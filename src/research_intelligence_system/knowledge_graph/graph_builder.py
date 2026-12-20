@@ -116,3 +116,19 @@ class GraphBuilder:
             self.neo4j.delete_paper_graph,
             paper_id,
         )
+
+    async def build_citations(
+        self,
+        chat_id: str,
+        paper_id: str,
+        references: List[Dict[str, Any]],
+    ) -> int:
+        """Store CITES edges for a paper's parsed/resolved references in Neo4j."""
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            _POOL,
+            self.neo4j.create_citation_edges,
+            chat_id,
+            paper_id,
+            references,
+        )

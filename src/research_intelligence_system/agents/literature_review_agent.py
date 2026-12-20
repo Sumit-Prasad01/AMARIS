@@ -31,6 +31,8 @@ class LitReviewState(TypedDict):
     llm_id: str
     paper_analyses: List[Any]
     comparison: Dict[str, Any]
+    resolved_references: List[Dict[str, Any]]
+    bibliography: List[Dict[str, Any]]
     themes: List[str]
     review_text: str
     research_gaps_summary: str
@@ -59,6 +61,55 @@ def _parse_json_safe(raw: str) -> Dict:
     Does NOT collapse structural newlines.
     """
     return parse_llm_json(raw)
+
+
+def format_bibliography(references: List[Dict[str, Any]], max_items: int = 25) -> List[Dict[str, Any]]:
+    """Deduplicate resolved references into a numbered bibliography list."""
+    seen = set()
+    items: List[Dict[str, Any]] = []
+    for ref in references or []:
+        if not ref.get("resolved", False):
+            continue
+        title = str(ref.get("title") or "").strip()
+        if not title:
+            continue
+        key = (
+            str(ref.get("doi") or "").lower()
+            or str(ref.get("arxiv_id") or "").lower()
+            or title.lower()
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        authors = [str(a) for a in (ref.get("authors") or [])[:4]]
+        year = ref.get("year")
+        venue = str(ref.get("venue") or "").strip()
+        doi = str(ref.get("doi") or "").strip()
+        arxiv_id = str(ref.get("arxiv_id") or "").strip()
+        idx = len(items) + 1
+        auth_str = ", ".join(authors) if authors else "Unknown authors"
+        if len(ref.get("authors") or []) > 4:
+            auth_str += " et al."
+        year_str = f" ({year})" if year else ""
+        venue_str = f" {venue}." if venue else ""
+        id_str = f" doi:{doi}" if doi else (f" arXiv:{arxiv_id}" if arxiv_id else "")
+        items.append(
+            {
+                "index": idx,
+                "title": title,
+                "authors": authors,
+                "year": year,
+                "venue": venue,
+                "doi": doi,
+                "arxiv_id": arxiv_id,
+                "url": str(ref.get("url") or ""),
+                "source": str(ref.get("resolved_source") or ref.get("source") or ""),
+                "formatted": f"[{idx}] {auth_str}{year_str}. {title}.{venue_str}{id_str}".strip(),
+            }
+        )
+        if len(items) >= max_items:
+            break
+    return items
 
 
 # ── Prompts ───────────────────────────────────────────────────────────────────
@@ -104,6 +155,9 @@ Research themes:
 
 Comparison context:
 {comparison}
+
+Resolved references (cite inline as [1], [2], ... when relevant):
+{references_context}
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 ━━━ OUTPUT RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -215,11 +269,20 @@ def _generate_review_node(state: LitReviewState) -> LitReviewState:
         )
 
     themes_text = "\n".join([f"- {t['gap'] if isinstance(t, dict) else t}" for t in themes])
+    bibliography = state.get("bibliography") or format_bibliography(
+        state.get("resolved_references") or []
+    )
+    refs_context = (
+        "\n".join(b["formatted"] for b in bibliography[:15])
+        if bibliography
+        else "No resolved references available."
+    )
 
     prompt = _REVIEW_PROMPT.format(
         papers_text=papers_text[:4000],
         themes=themes_text or "No themes extracted.",
         comparison=comp_text or "No comparison data available.",
+        references_context=refs_context[:2000],
     )
 
     try:
@@ -302,17 +365,21 @@ class LiteratureReviewAgent:
         chat_id: str,
         analyses: List[Any],
         comparison: Optional[Dict[str, Any]] = None,
+        resolved_references: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """
         NOTE: wait_for_llm is called INSIDE each node (sync_wait_for_llm),
         not here. notify_llm_complete() is called after each llm.invoke().
         Do NOT add wait_for_llm here — it would double-count the token budget.
         """
+        bibliography = format_bibliography(resolved_references or [])
         initial_state: LitReviewState = {
             "chat_id": chat_id,
             "llm_id": self.llm_id,
             "paper_analyses": analyses,
             "comparison": comparison or {},
+            "resolved_references": list(resolved_references or []),
+            "bibliography": bibliography,
             "themes": [],
             "review_text": "",
             "research_gaps_summary": "",
@@ -330,4 +397,5 @@ class LiteratureReviewAgent:
             "research_gaps_summary": result.get("research_gaps_summary", ""),
             "future_directions": result.get("future_directions", ""),
             "overall_quality": result.get("overall_quality", 0.0),
+            "bibliography": bibliography,
         }

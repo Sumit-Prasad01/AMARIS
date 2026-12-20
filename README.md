@@ -192,12 +192,13 @@ The API lifespan calls `init_db()` (creating any missing tables for first-run co
 | 5 | `hallucination_detector` | Sentence-level support, faithfulness/hallucination scores, plus best-supporting page/chunk provenance (`summary_sentence_support`). |
 | 6 | `TripleExtractor` | Validated triples; filtered via `hallucination_detector` before saving supported and rejected rows to `knowledge_triples` and supported triples to `PaperAnalysis.triples`. |
 | 7 | `GraphBuilder` | Paper/entity nodes and relationship edges, namespaced by `chat_id`. |
-| 8 | `ArxivService` | Up to five entity-driven related-paper records. |
+| 7b | `reference_parser` | Parses `references_raw`, resolves citations via OpenAlex -> Semantic Scholar -> arXiv (24h Redis cache), stores `paper_references`, cross-links uploaded papers, and writes Neo4j `CITES` edges (`ExternalPaper` or sibling `Paper`). |
+| 8 | `discover_related_papers` | Merges arXiv, OpenAlex, and Semantic Scholar results; dedupes by DOI/arXiv ID/title; ranks by entity relevance and bibliographic coupling. |
 | 9 | `GapDetectionAgent` | Missing edges, contextual research gaps, future directions, novelty score. |
 | 10 | `GraphEvolutionTracker` | Per-paper PostgreSQL snapshot of graph/gap deltas. |
 | 11 | `ComparisonAgent` | Direct or web-augmented comparison for the chat. |
 | 12 | `detect_cross_paper_gaps` | Cross-paper gaps and field-level insight when more than one paper exists. |
-| 13 | `LiteratureReviewAgent` | Themes, review text, gap summary, directions, quality score. |
+| 13 | `LiteratureReviewAgent` | Themes, review text, gap summary, directions, quality score, and resolved bibliography. |
 
 Detailed dependency and data-flow diagrams are in [System-Architecture.md](System-Architecture.md).
 

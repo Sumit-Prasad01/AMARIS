@@ -17,6 +17,7 @@ from src.research_intelligence_system.database.models import (
     PaperAnalysis,
     PaperComparison,
     PaperFigure,
+    PaperReference,
     PaperTable,
 )
 from src.research_intelligence_system.utils.logger import get_logger
@@ -248,6 +249,75 @@ async def get_paper_figures(db: AsyncSession, paper_id: str) -> List[PaperFigure
     return list(result.scalars().all())
 
 
+async def save_paper_references(
+    db: AsyncSession,
+    paper_id: str,
+    chat_id: str,
+    references: list,
+) -> None:
+    """Idempotently store parsed/resolved bibliographic references for a paper."""
+    pid = uuid.UUID(paper_id)
+    cid = uuid.UUID(chat_id)
+    await db.execute(delete(PaperReference).where(PaperReference.paper_id == pid))
+    for i, ref in enumerate(references, 1):
+        raw_linked = ref.get("linked_paper_id")
+        linked_uuid = None
+        if raw_linked:
+            try:
+                linked_uuid = uuid.UUID(str(raw_linked))
+            except ValueError:
+                linked_uuid = None
+        year_val = ref.get("year")
+        try:
+            year_int = int(year_val) if year_val not in (None, "") else None
+        except (TypeError, ValueError):
+            year_int = None
+        cites_val = ref.get("citation_count")
+        try:
+            cites_int = int(cites_val) if cites_val not in (None, "") else None
+        except (TypeError, ValueError):
+            cites_int = None
+        db.add(
+            PaperReference(
+                paper_id=pid,
+                chat_id=cid,
+                ref_index=int(ref.get("ref_index") or i),
+                raw_text=str(ref.get("raw_text") or "")[:2000],
+                title=str(ref.get("title") or "")[:500],
+                authors=list(ref.get("authors") or [])[:12],
+                year=year_int,
+                doi=str(ref.get("doi") or "")[:200],
+                arxiv_id=str(ref.get("arxiv_id") or "")[:80],
+                venue=str(ref.get("venue") or "")[:300],
+                url=str(ref.get("url") or "")[:1000],
+                external_id=str(ref.get("external_id") or "")[:200],
+                resolved=bool(ref.get("resolved", False)),
+                resolved_source=str(ref.get("resolved_source") or "")[:50],
+                citation_count=cites_int,
+                linked_paper_id=linked_uuid,
+            )
+        )
+    await db.commit()
+
+
+async def get_paper_references(db: AsyncSession, paper_id: str) -> List[PaperReference]:
+    result = await db.execute(
+        select(PaperReference)
+        .where(PaperReference.paper_id == uuid.UUID(paper_id))
+        .order_by(PaperReference.ref_index.asc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_chat_references(db: AsyncSession, chat_id: str) -> List[PaperReference]:
+    result = await db.execute(
+        select(PaperReference)
+        .where(PaperReference.chat_id == uuid.UUID(chat_id))
+        .order_by(PaperReference.paper_id.asc(), PaperReference.ref_index.asc())
+    )
+    return list(result.scalars().all())
+
+
 # ── KnowledgeTriple ───────────────────────────────────────────────────────────
 async def get_triples_for_chat(
     db: AsyncSession, chat_id: str, supported_only: bool = True
@@ -308,6 +378,7 @@ async def save_literature_review(
     cross_paper_gaps: Optional[list] = None,
     field_level_insight: str = "",
     cross_paper_novelty: float = 0.0,
+    bibliography: Optional[list] = None,
 ) -> LiteratureReview:
     review = LiteratureReview(
         chat_id=uuid.UUID(chat_id),
@@ -320,6 +391,7 @@ async def save_literature_review(
         cross_paper_gaps=cross_paper_gaps or [],
         field_level_insight=field_level_insight,
         cross_paper_novelty=cross_paper_novelty,
+        bibliography=bibliography or [],
     )
     db.add(review)
     await db.commit()

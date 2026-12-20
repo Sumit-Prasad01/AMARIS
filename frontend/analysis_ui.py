@@ -356,21 +356,106 @@ def _render_overview_tab(
                     if desc:
                         st.caption(desc)
 
-        # ── Similar Papers ────────────────────────────────────────────────────
+        # ── References (Resolved vs. Unresolved) ──────────────────────────────
+        refs = paper.get("references", [])
+        if refs:
+            ref_stats = paper.get("reference_stats") or {}
+            res_n = int(ref_stats.get("resolved", sum(1 for r in refs if r.get("resolved"))))
+            tot_n = int(ref_stats.get("total", len(refs)))
+            rate = float(ref_stats.get("resolution_rate", res_n / max(1, tot_n)))
+            with st.expander(f"📑 References ({res_n}/{tot_n} resolved — {rate:.0%})"):
+                ref_tab_res, ref_tab_unres = st.tabs(
+                    [f"Resolved ({res_n})", f"Unresolved ({tot_n - res_n})"]
+                )
+                with ref_tab_res:
+                    resolved_items = [r for r in refs if r.get("resolved")]
+                    if not resolved_items:
+                        st.info("No resolved references yet.")
+                    for r in resolved_items:
+                        r_title = html.escape(str(r.get("title") or "Untitled"))
+                        r_year = f" ({r['year']})" if r.get("year") else ""
+                        r_src = html.escape(str(r.get("resolved_source") or "scholar"))
+                        badges = (
+                            "<span style='font-size:0.7rem;padding:1px 6px;border-radius:4px;"
+                            "background:rgba(56,189,248,0.16);color:#38bdf8;margin-left:6px'>"
+                            f"{r_src}</span>"
+                        )
+                        if r.get("linked_paper_id"):
+                            badges += (
+                                "<span style='font-size:0.7rem;padding:1px 6px;border-radius:4px;"
+                                "background:rgba(16,185,129,0.16);color:#10b981;margin-left:6px'>"
+                                "In this chat</span>"
+                            )
+                        meta_parts = []
+                        if r.get("venue"):
+                            meta_parts.append(html.escape(str(r["venue"])))
+                        if r.get("doi"):
+                            meta_parts.append(f"DOI: {html.escape(str(r['doi']))}")
+                        elif r.get("arxiv_id"):
+                            meta_parts.append(f"arXiv:{html.escape(str(r['arxiv_id']))}")
+                        url = str(r.get("url") or "")
+                        link_html = (
+                            f" · <a href='{html.escape(url)}' target='_blank' "
+                            "style='color:#6366f1;text-decoration:none'>Open →</a>"
+                            if url
+                            else ""
+                        )
+                        st.markdown(
+                            f"<div style='padding:6px 0;border-bottom:1px solid #1e1e2a;"
+                            f"font-size:0.84rem'><b>[{r.get('ref_index', '')}]</b> "
+                            f"{r_title}{r_year}{badges}"
+                            f"<div style='font-size:0.75rem;color:#8888aa'>"
+                            f"{' · '.join(meta_parts)}{link_html}</div></div>",
+                            unsafe_allow_html=True,
+                        )
+                with ref_tab_unres:
+                    unresolved_items = [r for r in refs if not r.get("resolved")]
+                    if not unresolved_items:
+                        st.success("All parsed references resolved.")
+                    for r in unresolved_items:
+                        raw_txt = html.escape(
+                            str(r.get("raw_text") or r.get("title") or "")[:240]
+                        )
+                        st.markdown(
+                            f"<div style='padding:5px 0;border-bottom:1px solid #1e1e2a;"
+                            f"font-size:0.8rem;color:#a0a0b8'>"
+                            f"<b>[{r.get('ref_index', '')}]</b> {raw_txt}</div>",
+                            unsafe_allow_html=True,
+                        )
+
+        # ── Related Papers (arXiv + OpenAlex + Semantic Scholar) ──────────────
         if similar:
-            with st.expander("🔗 Similar Papers (arXiv)"):
-                for p in similar[:5]:
+            with st.expander(f"🔗 Related Papers ({len(similar)})"):
+                for p in similar[:8]:
+                    src_list = p.get("sources") or ([p["source"]] if p.get("source") else ["arxiv"])
+                    src_badges = " ".join(
+                        "<span style='font-size:0.7rem;padding:1px 6px;border-radius:4px;"
+                        "background:rgba(99,102,241,0.16);color:#a5b4fc;margin-left:4px'>"
+                        f"{html.escape(str(s))}</span>"
+                        for s in src_list
+                    )
+                    why = html.escape(str(p.get("why_suggested") or ""))
+                    why_html = (
+                        f"<div style='font-size:0.75rem;color:#38bdf8;margin-bottom:4px'>"
+                        f"Why suggested: {why}</div>"
+                        if why
+                        else ""
+                    )
+                    p_url = html.escape(str(p.get("url") or "#"))
+                    p_title = html.escape(str(p.get("title") or "Unknown"))
+                    p_abs = html.escape(str(p.get("abstract") or "")[:200])
                     st.markdown(
                         f"<div style='padding:12px 0;border-bottom:1px solid #1e1e2a'>"
                         f"<div style='font-weight:600;font-size:0.9rem;margin-bottom:4px'>"
-                        f"{p.get('title', 'Unknown')}"
+                        f"{p_title}"
                         f"<span style='color:#55556a;font-weight:400;margin-left:8px'>"
-                        f"({p.get('year', '')})</span></div>"
+                        f"({p.get('year', '')})</span>{src_badges}</div>"
+                        f"{why_html}"
                         f"<div style='font-size:0.82rem;color:#8888aa;margin-bottom:6px'>"
-                        f"{p.get('abstract', '')[:200]}…</div>"
-                        f"<a href='{p.get('url', '#')}' target='_blank' "
+                        f"{p_abs}…</div>"
+                        f"<a href='{p_url}' target='_blank' "
                         f"style='font-size:0.8rem;color:#6366f1;text-decoration:none'>"
-                        f"View on arXiv →</a>"
+                        f"View paper →</a>"
                         f"</div>",
                         unsafe_allow_html=True,
                     )
@@ -479,6 +564,21 @@ def _render_overview_tab(
                     f"{lit['future_directions']}</div>",
                     unsafe_allow_html=True,
                 )
+            bibliography = lit.get("bibliography") or []
+            if bibliography:
+                st.markdown(
+                    "<div style='margin-top:14px;font-size:0.72rem;color:#8888aa;"
+                    "text-transform:uppercase;letter-spacing:0.08em;"
+                    "margin-bottom:6px'>Bibliography</div>",
+                    unsafe_allow_html=True,
+                )
+                for b in bibliography:
+                    line = html.escape(str(b.get("formatted") or b.get("title") or ""))
+                    st.markdown(
+                        f"<div style='font-size:0.8rem;color:#b8b8cc;margin-bottom:3px'>"
+                        f"{line}</div>",
+                        unsafe_allow_html=True,
+                    )
 
     # ── Export ────────────────────────────────────────────────────────────────
     render_export_button(analysis)

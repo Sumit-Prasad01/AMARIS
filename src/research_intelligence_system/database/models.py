@@ -152,6 +152,9 @@ class PaperAnalysis(Base):
     )
     tables_rel = relationship("PaperTable", back_populates="paper", cascade="all, delete-orphan")
     figures_rel = relationship("PaperFigure", back_populates="paper", cascade="all, delete-orphan")
+    references_rel = relationship(
+        "PaperReference", back_populates="paper", cascade="all, delete-orphan"
+    )
 
     __table_args__ = (
         Index("ix_paper_chat", "chat_id"),
@@ -213,6 +216,44 @@ class PaperTable(Base):
     __table_args__ = (
         Index("ix_paper_table_paper", "paper_id"),
         Index("ix_paper_table_chat", "chat_id"),
+    )
+
+
+class PaperReference(Base):
+    """Parsed and resolved bibliographic references extracted from a paper."""
+
+    __tablename__ = "paper_references"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    paper_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("paper_analyses.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    chat_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    ref_index = Column(Integer, nullable=False, default=1)
+    raw_text = Column(Text, default="")
+    title = Column(String(500), default="")
+    authors = Column(JSON, default=list)
+    year = Column(Integer, nullable=True)
+    doi = Column(String(200), default="")
+    arxiv_id = Column(String(80), default="")
+    venue = Column(String(300), default="")
+    url = Column(String(1000), default="")
+    external_id = Column(String(200), default="")
+    resolved = Column(Boolean, default=False, nullable=False)
+    resolved_source = Column(String(50), default="")
+    citation_count = Column(Integer, nullable=True)
+    linked_paper_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    paper = relationship("PaperAnalysis", back_populates="references_rel")
+
+    __table_args__ = (
+        Index("ix_paper_ref_paper", "paper_id"),
+        Index("ix_paper_ref_chat", "chat_id"),
+        Index("ix_paper_ref_doi", "doi"),
     )
 
 
@@ -294,6 +335,7 @@ class LiteratureReview(Base):
     cross_paper_gaps = Column(JSON, default=list)
     field_level_insight = Column(Text, default="")
     cross_paper_novelty = Column(Float, default=0.0)
+    bibliography = Column(JSON, default=list)
 
     __table_args__ = (Index("ix_litreview_chat", "chat_id"),)
 

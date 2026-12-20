@@ -216,7 +216,7 @@ async def test_graph_api_routes_ownership_empty_and_unavailable(monkeypatch, fak
 
     graph_state = {"mode": "populated"}
 
-    def _fake_fetch_graph(chat_id, paper_id, min_confidence, limit):
+    def _fake_fetch_graph(chat_id, paper_id, min_confidence, limit, include_citations=True):
         if graph_state["mode"] == "down":
             raise ServiceUnavailable("neo4j down")
         if graph_state["mode"] == "empty":

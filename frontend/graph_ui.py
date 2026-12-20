@@ -15,6 +15,7 @@ _SESSION = requests.Session()
 
 NODE_TYPE_COLORS: Dict[str, str] = {
     "Paper": "#f43f5e",
+    "ExternalPaper": "#94a3b8",
     "Model": "#6366f1",
     "Dataset": "#10b981",
     "Task": "#06b6d4",
@@ -36,6 +37,7 @@ RELATION_COLORS: Dict[str, str] = {
     "REPLACES": "#f43f5e",
     "CONTAINS_MODEL": "#94a3b8",
     "USES_DATASET": "#6ee7b7",
+    "CITES": "#38bdf8",
 }
 
 DEFAULT_NODE_LIMIT = 300
@@ -102,8 +104,12 @@ def fetch_graph(
     paper_id: str = "",
     min_confidence: float = 0.0,
     limit: int = DEFAULT_NODE_LIMIT,
+    include_citations: bool = True,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    params: Dict[str, Any] = {"limit": int(limit)}
+    params: Dict[str, Any] = {
+        "limit": int(limit),
+        "include_citations": str(bool(include_citations)).lower(),
+    }
     if paper_id:
         params["paper_id"] = paper_id
     if min_confidence > 0.0:
@@ -254,6 +260,12 @@ def render_knowledge_graph_tab(
             key=f"kg_conf_{chat_id}",
         )
 
+    include_citations = st.toggle(
+        "Show citation edges (CITES)",
+        value=True,
+        key=f"kg_cites_{chat_id}",
+    )
+
     graph_data, err = fetch_graph(
         backend_url,
         headers,
@@ -261,6 +273,7 @@ def render_knowledge_graph_tab(
         paper_id=selected_paper_id,
         min_confidence=min_conf,
         limit=node_limit,
+        include_citations=include_citations,
     )
     if err:
         st.warning(f"Could not load knowledge graph from Neo4j: {err}")

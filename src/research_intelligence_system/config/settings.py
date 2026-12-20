@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     OPENROUTER_FALLBACK_MODELS: str = "nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free"
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1/chat/completions"
     VLM_MAX_FIGURES_PER_PAPER: int = 8
+    OPENALEX_EMAIL: Optional[str] = None
+    SEMANTIC_SCHOLAR_API_KEY: Optional[str] = None
+    REFERENCE_MAX_RESOLVE: int = 40
+    SCHOLAR_CACHE_TTL_SECONDS: int = 86400
 
     @property
     def is_production(self) -> bool:

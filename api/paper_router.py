@@ -46,6 +46,7 @@ from src.research_intelligence_system.database.paper_repository import (
     get_paper_analysis,
     get_paper_by_hash,
     get_paper_figures,
+    get_paper_references,
 )
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import chat_id_var
@@ -414,6 +415,8 @@ async def get_analysis(
     paper_list = []
     for a in analyses:
         figs = await get_paper_figures(db, str(a.id)) if db is not None else []
+        refs = await get_paper_references(db, str(a.id)) if db is not None else []
+        resolved_count = sum(1 for r in refs if r.resolved)
         paper_list.append(
             {
                 "paper_id": str(a.id),
@@ -431,6 +434,13 @@ async def get_analysis(
                 "faithfulness_score": a.faithfulness_score,
                 "hallucinated_sentences": a.hallucinated_sentences,
                 "summary_sentence_support": getattr(a, "summary_sentence_support", None) or [],
+                "references": [_serialize_reference(r) for r in refs],
+                "reference_stats": {
+                    "total": len(refs),
+                    "resolved": resolved_count,
+                    "unresolved": len(refs) - resolved_count,
+                    "resolution_rate": round(resolved_count / len(refs), 4) if refs else 0.0,
+                },
                 "figures": [
                     {
                         "id": str(f.id),
@@ -464,6 +474,7 @@ async def get_analysis(
             "research_gaps_summary": lit_review.research_gaps_summary if lit_review else "",
             "future_directions": lit_review.future_directions if lit_review else "",
             "overall_quality": lit_review.overall_quality if lit_review else 0.0,
+            "bibliography": getattr(lit_review, "bibliography", None) or [] if lit_review else [],
         }
         if lit_review
         else {},
@@ -474,6 +485,55 @@ async def get_analysis(
         }
         if lit_review
         else {},
+    }
+
+
+def _serialize_reference(r) -> Dict[str, object]:
+    return {
+        "id": str(r.id),
+        "ref_index": r.ref_index,
+        "title": r.title,
+        "authors": r.authors or [],
+        "year": r.year,
+        "doi": r.doi or "",
+        "arxiv_id": r.arxiv_id or "",
+        "venue": r.venue or "",
+        "url": r.url or "",
+        "resolved": bool(r.resolved),
+        "resolved_source": r.resolved_source or "",
+        "citation_count": r.citation_count,
+        "linked_paper_id": str(r.linked_paper_id) if r.linked_paper_id else None,
+        "raw_text": r.raw_text or "",
+    }
+
+
+@router.get("/{chat_id}/papers/{paper_id}/references")
+async def get_paper_refs(
+    chat_id: str,
+    paper_id: str,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return parsed and resolved bibliographic references for a single uploaded paper."""
+    await _get_owned_chat(db, chat_id, user)
+    try:
+        uuid.UUID(paper_id)
+    except ValueError:
+        raise HTTPException(400, "Invalid paper_id.")
+
+    paper = await get_paper_analysis(db, paper_id)
+    if not paper or str(paper.chat_id) != str(chat_id):
+        raise HTTPException(404, "Paper not found.")
+
+    refs = await get_paper_references(db, paper_id) if db is not None else []
+    resolved = sum(1 for r in refs if r.resolved)
+    return {
+        "paper_id": paper_id,
+        "total": len(refs),
+        "resolved": resolved,
+        "unresolved": len(refs) - resolved,
+        "resolution_rate": round(resolved / len(refs), 4) if refs else 0.0,
+        "references": [_serialize_reference(r) for r in refs],
     }
 
 

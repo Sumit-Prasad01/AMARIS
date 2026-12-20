@@ -19,7 +19,9 @@ from src.research_intelligence_system.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-_ALLOWED_NODE_LABELS = frozenset({"Model", "Dataset", "Task", "Metric", "Method", "Paper"})
+_ALLOWED_NODE_LABELS = frozenset(
+    {"Model", "Dataset", "Task", "Metric", "Method", "Paper", "ExternalPaper"}
+)
 _CYPHER_IDENT_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 
 
@@ -178,6 +180,98 @@ class Neo4jService:
                 tx.commit()
         logger.info(f"[NEO4J] {len(triples)} triples stored paper_id={paper_id}")
 
+    def create_citation_edges(
+        self,
+        chat_id: str,
+        paper_id: str,
+        references: List[Dict[str, Any]],
+    ) -> int:
+        """Idempotently store (:Paper)-[:CITES]->(:Paper|:ExternalPaper) edges."""
+        if not references:
+            return 0
+        created = 0
+        with self.driver.session() as session:
+            with session.begin_transaction() as tx:
+                tx.run(
+                    "MATCH (p:Paper {paper_id: $paper_id})-[r:CITES]->() DELETE r",
+                    paper_id=str(paper_id),
+                )
+                for ref in references:
+                    linked_pid = str(ref.get("linked_paper_id") or "").strip()
+                    doi = str(ref.get("doi") or "").strip()
+                    arxiv_id = str(ref.get("arxiv_id") or "").strip()
+                    title = str(ref.get("title") or "").strip()[:300]
+                    if not linked_pid and not title and not doi and not arxiv_id:
+                        continue
+                    resolved = bool(ref.get("resolved", False))
+                    if linked_pid and linked_pid != str(paper_id):
+                        tx.run(
+                            """
+                            MATCH (src:Paper {paper_id: $paper_id})
+                            MERGE (dst:Paper {paper_id: $linked_pid})
+                            SET dst.chat_id = $chat_id
+                            MERGE (src)-[r:CITES]->(dst)
+                            SET r.paper_id = $paper_id,
+                                r.confidence = 1.0,
+                                r.doi = $doi,
+                                r.arxiv_id = $arxiv_id,
+                                r.resolved = $resolved
+                            """,
+                            paper_id=str(paper_id),
+                            linked_pid=linked_pid,
+                            chat_id=str(chat_id),
+                            doi=doi,
+                            arxiv_id=arxiv_id,
+                            resolved=resolved,
+                        )
+                        created += 1
+                    else:
+                        ext_id = (
+                            str(ref.get("external_id") or "").strip()
+                            or doi
+                            or arxiv_id
+                            or title.lower()[:80]
+                        )
+                        year_val = ref.get("year")
+                        try:
+                            year_int = int(year_val) if year_val not in (None, "") else None
+                        except (TypeError, ValueError):
+                            year_int = None
+                        tx.run(
+                            """
+                            MATCH (src:Paper {paper_id: $paper_id})
+                            MERGE (ext:ExternalPaper {external_id: $ext_id, chat_id: $chat_id})
+                            SET ext.name = $title,
+                                ext.title = $title,
+                                ext.year = $year,
+                                ext.doi = $doi,
+                                ext.arxiv_id = $arxiv_id,
+                                ext.url = $url,
+                                ext.resolved = $resolved,
+                                ext.resolved_source = $resolved_source,
+                                ext.paper_id = $paper_id
+                            MERGE (src)-[r:CITES]->(ext)
+                            SET r.paper_id = $paper_id,
+                                r.confidence = $confidence,
+                                r.resolved = $resolved
+                            """,
+                            paper_id=str(paper_id),
+                            chat_id=str(chat_id),
+                            ext_id=ext_id,
+                            title=title or ext_id,
+                            year=year_int,
+                            doi=doi,
+                            arxiv_id=arxiv_id,
+                            url=str(ref.get("url") or "")[:500],
+                            resolved=resolved,
+                            resolved_source=str(ref.get("resolved_source") or ""),
+                            confidence=1.0 if resolved else 0.6,
+                        )
+                        created += 1
+                tx.commit()
+        logger.info(f"[NEO4J] {created} citation edges stored paper_id={paper_id}")
+        return created
+
     # ── Query: subgraph for RAG ───────────────────────────────────────────────
     def get_subgraph(self, chat_id: str, entities: List[str], depth: int = 2) -> List[Dict]:
         """
@@ -223,13 +317,17 @@ class Neo4jService:
         paper_id: Optional[str] = None,
         min_confidence: Optional[float] = None,
         limit: int = 300,
+        include_citations: bool = True,
     ) -> Dict[str, Any]:
-        """Return chat-scoped nodes and edges with optional paper/confidence filters and node cap."""
+        """Return chat-scoped nodes and edges with optional paper/confidence/citation filters."""
         safe_limit = max(1, min(int(limit), 1000))
         node_where = ["n.chat_id = $chat_id"]
         edge_where = ["s.chat_id = $chat_id", "o.chat_id = $chat_id"]
         params: Dict[str, Any] = {"chat_id": str(chat_id), "limit": safe_limit}
 
+        if not include_citations:
+            node_where.append("NOT 'ExternalPaper' IN labels(n)")
+            edge_where.append("type(r) <> 'CITES'")
         if paper_id:
             params["paper_id"] = str(paper_id)
             node_where.append("n.paper_id = $paper_id")
@@ -396,6 +494,10 @@ class Neo4jService:
             )
             self._run(
                 "MATCH (p:Paper {paper_id: $paper_id}) DETACH DELETE p",
+                paper_id=str(paper_id),
+            )
+            self._run(
+                "MATCH (n:ExternalPaper {paper_id: $paper_id}) WHERE NOT (n)--() DELETE n",
                 paper_id=str(paper_id),
             )
             self._run(
