@@ -13,12 +13,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from langchain_community.retrievers import BM25Retriever
 from langchain_core.documents import Document
 
+from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.constants import (
     BM25_FETCH_K,
     COLLECTION_NAME,
     DENSE_FETCH_K,
     FINAL_TOP_K,
     RRF_K,
+)
+from src.research_intelligence_system.rag.chunking import (
+    dedupe_and_mmr_diversify,
+    multi_query_variants,
 )
 from src.research_intelligence_system.rag.reranker import (
     rerank_documents_with_scores,
@@ -284,7 +289,19 @@ async def retrieve_context_with_sources(
     logger.info(f"[RETRIEVER] query={query!r} chat_id={chat_id} paper_ids={paper_ids}")
 
     section = _infer_section(query)
-    fused, graph_context = await _hybrid_fetch(query, chat_id, section, paper_ids=paper_ids)
+    if getattr(settings, "ENABLE_MULTI_QUERY", False):
+        variants = multi_query_variants(query)
+        all_dense: List[Tuple[Document, float]] = []
+        all_bm25: List[Document] = []
+        graph_context = ""
+        for v in variants:
+            f_v, g_v = await _hybrid_fetch(v, chat_id, section, paper_ids=paper_ids)
+            all_bm25.extend(f_v)
+            if not graph_context and g_v:
+                graph_context = g_v
+        fused = _rrf_fuse(all_dense, all_bm25)
+    else:
+        fused, graph_context = await _hybrid_fetch(query, chat_id, section, paper_ids=paper_ids)
 
     if not fused and not graph_context:
         logger.warning("[RETRIEVER] no documents found")
@@ -292,10 +309,19 @@ async def retrieve_context_with_sources(
 
     loop = asyncio.get_running_loop()
     texts = [d.page_content for d in fused]
+    overfetch_k = max(top_k * 2, top_k) if getattr(settings, "ENABLE_MMR_DIVERSIFY", True) else top_k
     ranked_items = await loop.run_in_executor(
-        _POOL, rerank_documents_with_scores, query, texts, top_k
+        _POOL, rerank_documents_with_scores, query, texts, overfetch_k
     )
-    logger.info(f"[RETRIEVER] {len(ranked_items)} chunks after rerank")
+    if getattr(settings, "ENABLE_MMR_DIVERSIFY", True) and len(ranked_items) > top_k:
+        ranked_items = dedupe_and_mmr_diversify(
+            ranked_items,
+            top_k=top_k,
+            lambda_mult=float(getattr(settings, "MMR_LAMBDA", 0.75)),
+        )
+    else:
+        ranked_items = ranked_items[:top_k]
+    logger.info(f"[RETRIEVER] {len(ranked_items)} chunks after rerank/MMR")
     return _build_sources_and_context(ranked_items, fused, graph_context)
 
 

@@ -55,6 +55,21 @@ class Settings(BaseSettings):
     GPU_BUDGET_GB: float = 3.0
     FORCE_CPU: bool = False
     RESIDENT_MODELS: str = "embedder,reranker"
+    VERIFIER_BACKEND: str = "reranker"  # reranker | nli
+    NLI_MODEL_NAME: str = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
+    VERIFIER_SUMMARY_THRESHOLD: float = 0.50
+    VERIFIER_TRIPLE_THRESHOLD: float = 0.40
+    VERIFIER_GAP_THRESHOLD: float = 0.45
+    QA_ABSTENTION_THRESHOLD: float = 0.25
+    # Phase 16: configurable retrieval & chunking
+    EMBEDDING_MODEL_NAME: str = ""
+    EMBEDDING_DIM: int = 384
+    EMBEDDING_QUERY_PREFIX: str = ""
+    QDRANT_COLLECTION_PER_MODEL: bool = False
+    CONTEXTUAL_CHUNK_HEADERS: bool = True
+    ENABLE_MULTI_QUERY: bool = False
+    ENABLE_MMR_DIVERSIFY: bool = True
+    MMR_LAMBDA: float = 0.75
 
     @property
     def is_production(self) -> bool:

@@ -101,9 +101,62 @@ def invalidate_search_cache(chat_id: Optional[str] = None) -> None:
             _search_cache.clear()
 
 
+def active_embedding_model() -> str:
+    return (getattr(settings, "EMBEDDING_MODEL_NAME", "") or HF_MODEL_NAME).strip()
+
+
+def active_embedding_dim() -> int:
+    return int(getattr(settings, "EMBEDDING_DIM", VECTOR_DIM) or VECTOR_DIM)
+
+
+def collection_name_for_model(base_name: str = COLLECTION_NAME, model_name: Optional[str] = None) -> str:
+    """Build a Qdrant collection name scoped to an embedding model so swaps never corrupt data."""
+    if not model_name:
+        return base_name
+    import re
+
+    slug = re.sub(r"[^a-z0-9]+", "_", model_name.lower()).strip("_")[:48]
+    return f"{base_name}__{slug}" if slug else base_name
+
+
+def active_collection_name() -> str:
+    if getattr(settings, "QDRANT_COLLECTION_PER_MODEL", False):
+        return collection_name_for_model(COLLECTION_NAME, active_embedding_model())
+    return COLLECTION_NAME
+
+
+def resolve_query_prefix(model_name: str, configured_prefix: str = "") -> str:
+    if configured_prefix:
+        return configured_prefix
+    lowered = (model_name or "").lower()
+    if "bge-" in lowered and "bge-m3" not in lowered:
+        return "Represent this sentence for searching relevant passages: "
+    if "e5-" in lowered:
+        return "query: "
+    return ""
+
+
+def maybe_truncate_and_normalize(vecs: List[List[float]], target_dim: int) -> List[List[float]]:
+    """Slice & L2-normalize vectors for Matryoshka models (no-op when width <= target_dim)."""
+    import math
+
+    if not vecs or not vecs[0] or len(vecs[0]) <= target_dim:
+        return vecs
+    out: List[List[float]] = []
+    for row in vecs:
+        sliced = row[:target_dim]
+        norm = math.sqrt(sum(float(x) * float(x) for x in sliced)) or 1e-12
+        out.append([float(x) / norm for x in sliced])
+    return out
+
+
 # ── GPU Embeddings ────────────────────────────────────────────────────────────
 def _load_embedder(device: str) -> SentenceTransformer:
-    model = load_with_local_fallback(SentenceTransformer, HF_MODEL_NAME, device=device)
+    model_name = active_embedding_model()
+    kwargs = {"device": device}
+    if model_name.startswith("nomic-ai/"):
+        kwargs["trust_remote_code"] = True
+    model = load_with_local_fallback(SentenceTransformer, model_name, **kwargs)
     if device == "cuda":
         try:
             model.half()
@@ -113,18 +166,27 @@ def _load_embedder(device: str) -> SentenceTransformer:
 
 
 class FastGPUEmbeddings(Embeddings):
-    """Direct sentence-transformers routed through ModelManager with fp16 & OOM retry."""
+    """Direct sentence-transformers routed through ModelManager with fp16, prefix & MRL support."""
 
     def __init__(self):
+        self.model_name = active_embedding_model()
+        self.target_dim = active_embedding_dim()
+        self.query_prefix = resolve_query_prefix(
+            self.model_name, getattr(settings, "EMBEDDING_QUERY_PREFIX", "")
+        )
+        approx_gb = 0.28 if "base" in self.model_name or "nomic" in self.model_name else 0.12
         model_manager.register(
             "embedder",
             loader=_load_embedder,
-            approx_gb=0.12,
+            approx_gb=approx_gb,
             dtype="float16",
         )
         self.model = model_manager.get("embedder")
         self.device = model_manager.status()["models"]["embedder"]["device"]
-        logger.info(f"Embedding model ready on {self.device.upper()}.")
+        logger.info(
+            f"Embedding model ready ({self.model_name}, dim={self.target_dim}) "
+            f"on {self.device.upper()}."
+        )
 
     def _encode_batch(self, batch: List[str], active_device: str) -> List[List[float]]:
         if active_device == "cpu" and self.device != "cpu":
@@ -141,7 +203,7 @@ class FastGPUEmbeddings(Embeddings):
                 show_progress_bar=False,
                 device=active_device,
             )
-        return vecs.tolist()
+        return maybe_truncate_and_normalize(vecs.tolist(), self.target_dim)
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
         if not texts:
@@ -158,13 +220,15 @@ class FastGPUEmbeddings(Embeddings):
         return restore_order(order, sorted_vecs)
 
     def embed_query(self, text: str) -> List[float]:
+        prefixed = f"{self.query_prefix}{text}" if self.query_prefix else text
         with model_manager.semaphore.slot(priority=Priority.QA):
             with torch.inference_mode():
-                return self.model.encode(
-                    text,
+                raw = self.model.encode(
+                    prefixed,
                     normalize_embeddings=True,
                     device=self.device,
                 ).tolist()
+        return maybe_truncate_and_normalize([raw], self.target_dim)[0]
 
 
 # ── Qdrant filter ─────────────────────────────────────────────────────────────
@@ -282,15 +346,26 @@ class VectorStoreManager:
         texts = [c.page_content for c in chunks]
         metadatas = [c.metadata for c in chunks]
 
+        # Prepend contextual header ONLY to embedded text so displayed snippets stay clean
+        if getattr(settings, "CONTEXTUAL_CHUNK_HEADERS", True):
+            from src.research_intelligence_system.rag.chunking import prepend_contextual_header
+
+            embed_texts = [prepend_contextual_header(t, m) for t, m in zip(texts, metadatas)]
+        else:
+            embed_texts = texts
+
         # single GPU batch embed
-        embeddings = self.embeddings.embed_documents(texts)
+        embeddings = self.embeddings.embed_documents(embed_texts)
 
         # build points
         points = [
             PointStruct(
                 id=str(uuid.uuid4()),
                 vector=emb,
-                payload={"page_content": text, "metadata": meta},
+                payload={
+                    "page_content": text,
+                    "metadata": {**meta, "embedding_model": active_embedding_model()},
+                },
             )
             for text, emb, meta in zip(texts, embeddings, metadatas)
         ]

@@ -245,17 +245,27 @@ def _render_overview_tab(
                         continue
                     is_sup = bool(item.get("is_supported", True))
                     pg = item.get("best_page")
+                    failed_checks = item.get("checks_failed") or []
+                    ent_val = item.get("entailment")
+                    ent_txt = (
+                        f" · ent {float(ent_val):.2f}" if isinstance(ent_val, (int, float)) else ""
+                    )
                     if is_sup and pg:
                         badge = (
                             "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
                             "background:rgba(16,185,129,0.16);color:#10b981;margin-left:6px'>"
-                            f"p. {int(pg)}</span>"
+                            f"p. {int(pg)}{ent_txt}</span>"
                         )
                     elif not is_sup:
+                        reason_lbl = (
+                            f"⚠ {html.escape(str(failed_checks[0]))}"
+                            if failed_checks
+                            else "⚠ Unsupported"
+                        )
                         badge = (
                             "<span style='font-size:0.72rem;padding:1px 6px;border-radius:4px;"
                             "background:rgba(245,158,11,0.18);color:#f59e0b;margin-left:6px'>"
-                            "⚠ Unsupported</span>"
+                            f"{reason_lbl}</span>"
                         )
                     else:
                         badge = ""

@@ -15,6 +15,7 @@
 
 ## Windows & 4 GB RTX 3050 Operational Notes
 
+- Optional Phase 15 NLI verifier (`MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli`, ~184M, ~0.38 GB fp16) is stage-loaded via `ModelManager` when `VERIFIER_BACKEND=nli` (defaults to `reranker` to avoid extra downloads).
 - Use `num_workers=0` in DataLoaders on Windows.
 - Do not rely on `torch.compile`, FlashAttention, or Triton on Windows.
 - Prefer CPU for Docling (`DOCLING_DEVICE=cpu`) so layout/OCR uses `0 MB` VRAM.

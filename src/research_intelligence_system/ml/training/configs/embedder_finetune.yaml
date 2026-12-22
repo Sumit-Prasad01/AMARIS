@@ -1,0 +1,16 @@
+# RTX 3050 (4 GB VRAM) and Kaggle/Colab T4 safe embedding fine-tuning recipe
+seed: 42
+base_model: BAAI/bge-small-en-v1.5
+output_dir: artifacts/models/embedder-finetuned
+train_jsonl: evaluation/datasets/retrieval_train.jsonl
+val_jsonl: evaluation/datasets/retrieval_val.jsonl
+loss: CachedMultipleNegativesRankingLoss
+mini_batch_size: 16
+batch_size: 64
+epochs: 2
+max_seq_length: 256
+learning_rate: 2.0e-5
+warmup_ratio: 0.1
+fp16: true
+num_workers: 0  # Required on Windows
+holdout_by_paper: true  # Prevent chunk-level data leakage

@@ -27,6 +27,11 @@ from src.research_intelligence_system.ml.model_manager import (
     run_with_oom_retry,
     sort_by_length_batches,
 )
+from src.research_intelligence_system.ml.verifier import (
+    _sigmoid,
+    run_deterministic_checks,
+    verbalize_triple,
+)
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -236,10 +241,16 @@ def _compute_hallucination_sync(
     supported = []
 
     for sentence, (score, best_chunk, meta) in zip(sentences, scored):
-        is_supported = score > _SUPPORT_THRESHOLD
+        checks_failed = run_deterministic_checks(sentence, best_chunk)
+        entailment = round(_sigmoid(float(score)), 4)
+        contradiction = round(max(0.0, 1.0 - entailment) if checks_failed else 0.0, 4)
+        is_supported = (score > _SUPPORT_THRESHOLD) and not checks_failed
         detail: Dict[str, Any] = {
             "sentence": sentence,
             "support_score": round(float(score), 4),
+            "entailment": entailment,
+            "contradiction": contradiction,
+            "checks_failed": checks_failed,
             "is_supported": is_supported,
             "best_evidence": best_chunk,
         }
@@ -286,7 +297,7 @@ def _filter_triples_sync(
         return _passthru_triples(triples)
 
     claims = [
-        f"{t.get('subject', '')} {t.get('relation', '').replace('_', ' ').lower()} {t.get('object', '')}"
+        verbalize_triple(t.get("subject", ""), t.get("relation", ""), t.get("object", ""))
         for t in triples
     ]
     scored = _score_texts_against_chunks(claims, chunks, model)
@@ -295,21 +306,30 @@ def _filter_triples_sync(
     removed = []
     all_triples = []
 
-    for triple, claim, (score, _) in zip(triples, claims, scored):
+    for triple, claim, (score, best_ev) in zip(triples, claims, scored):
         rounded = round(float(score), 4)
-        if score > _TRIPLE_THRESHOLD:
+        checks_failed = run_deterministic_checks(claim, best_ev) if best_ev else []
+        if score > _TRIPLE_THRESHOLD and not checks_failed:
             item = {
                 **triple,
                 "faithfulness_score": rounded,
+                "entailment": round(_sigmoid(float(score)), 4),
+                "checks_failed": [],
                 "is_supported": True,
                 "rejected_reason": None,
             }
             kept.append(item)
         else:
-            reason = f"faithfulness_score {rounded} <= threshold {_TRIPLE_THRESHOLD}"
+            reason = (
+                f"deterministic check failed: {', '.join(checks_failed)}"
+                if checks_failed
+                else f"faithfulness_score {rounded} <= threshold {_TRIPLE_THRESHOLD}"
+            )
             item = {
                 **triple,
                 "faithfulness_score": rounded,
+                "entailment": round(_sigmoid(float(score)), 4),
+                "checks_failed": checks_failed,
                 "is_supported": False,
                 "rejected_reason": reason,
             }
