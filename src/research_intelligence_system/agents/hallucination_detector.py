@@ -14,13 +14,19 @@ Score: 0.0 = fully grounded
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
+from src.research_intelligence_system.ml.model_manager import (
+    Priority,
+    model_manager,
+    restore_order,
+    run_with_oom_retry,
+    sort_by_length_batches,
+)
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -42,39 +48,41 @@ _model = None
 _model_lock = threading.Lock()
 
 
+def _load_cross_encoder_fp16(device: str):
+    import torch
+    from sentence_transformers import CrossEncoder
+
+    kwargs: Dict[str, Any] = {"device": device}
+    if device == "cuda":
+        kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
+    try:
+        return load_with_local_fallback(CrossEncoder, MODEL_NAME, **kwargs)
+    except TypeError:
+        return load_with_local_fallback(CrossEncoder, MODEL_NAME, device=device)
+
+
 def _get_model():
     """
-    Load BGE cross-encoder once per process and reuse forever.
-
-    Uses local Hugging Face cache first and falls back to Hub download on first run.
+    Return the shared BGE cross-encoder via ModelManager (lazy — no import-time load).
     """
     global _model
     if _model is None:
         with _model_lock:
             if _model is None:
                 try:
-                    import torch
-                    from sentence_transformers import CrossEncoder
-
-                    device = "cuda" if torch.cuda.is_available() else "cpu"
-                    _model = load_with_local_fallback(CrossEncoder, MODEL_NAME, device=device)
-                    logger.info(f"[HALLUCINATION] cross-encoder loaded on {device}")
+                    model_manager.register(
+                        "reranker",
+                        loader=_load_cross_encoder_fp16,
+                        approx_gb=0.60,
+                        dtype="float16",
+                    )
+                    _model = model_manager.get("reranker")
+                    logger.info("[HALLUCINATION] cross-encoder acquired from ModelManager")
                 except Exception as e:
                     logger.warning(f"[HALLUCINATION] cross-encoder load failed: {e}")
                     _model = None
     return _model
 
-
-def _prewarm() -> None:
-    """Trigger model load in a background thread at import time unless disabled."""
-    if os.getenv("AMARIS_DISABLE_PREWARM", "").lower() in ("1", "true", "yes"):
-        return
-
-    t = threading.Thread(target=_get_model, daemon=True, name="cross-encoder-prewarm")
-    t.start()
-
-
-_prewarm()
 
 # Public alias for critic_agent, reranker, and other callers
 get_cross_encoder = _get_model
@@ -87,12 +95,26 @@ def _split_sentences(text: str) -> List[str]:
 
 
 def _predict_batched(model: Any, pairs: List[Tuple[str, str]]) -> List[float]:
-    """Run cross-encoder predictions in bounded batches."""
-    scores: List[float] = []
-    for i in range(0, len(pairs), BATCH_SIZE):
-        batch_scores = model.predict(pairs[i : i + BATCH_SIZE])
-        scores.extend(float(s) for s in batch_scores)
-    return scores
+    """Run cross-encoder predictions with sort-by-length batching and OOM retry."""
+    if not pairs:
+        return []
+    order, _ = sort_by_length_batches(pairs, BATCH_SIZE, key=lambda p: len(p[0]) + len(p[1]))
+    sorted_pairs = [pairs[i] for i in order]
+
+    def _run(batch: List[Tuple[str, str]], active_device: str) -> List[float]:
+        try:
+            import torch
+
+            if active_device == "cpu" and hasattr(model, "model"):
+                model.model.to("cpu").float()
+            with torch.inference_mode():
+                return [float(s) for s in model.predict(batch)]
+        except ImportError:
+            return [float(s) for s in model.predict(batch)]
+
+    with model_manager.semaphore.slot(priority=Priority.ANALYSIS):
+        sorted_scores = run_with_oom_retry(_run, sorted_pairs, batch_size=BATCH_SIZE)
+    return restore_order(order, sorted_scores)
 
 
 def _chunk_text_and_meta(chunk: Union[str, Dict[str, Any]]) -> Tuple[str, Dict[str, Any]]:

@@ -33,6 +33,13 @@ from src.research_intelligence_system.constants import (
     HF_MODEL_NAME,
     VECTOR_DIM,
 )
+from src.research_intelligence_system.ml.model_manager import (
+    Priority,
+    model_manager,
+    restore_order,
+    run_with_oom_retry,
+    sort_by_length_batches,
+)
 from src.research_intelligence_system.utils.custom_exception import CustomException
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
@@ -95,34 +102,69 @@ def invalidate_search_cache(chat_id: Optional[str] = None) -> None:
 
 
 # ── GPU Embeddings ────────────────────────────────────────────────────────────
+def _load_embedder(device: str) -> SentenceTransformer:
+    model = load_with_local_fallback(SentenceTransformer, HF_MODEL_NAME, device=device)
+    if device == "cuda":
+        try:
+            model.half()
+        except Exception as exc:
+            logger.debug(f"[GPU] embedder fp16 skipped: {exc}")
+    return model
+
+
 class FastGPUEmbeddings(Embeddings):
-    """Direct sentence-transformers — actually uses GPU unlike LangChain wrapper."""
+    """Direct sentence-transformers routed through ModelManager with fp16 & OOM retry."""
 
     def __init__(self):
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        logger.info(f"Loading embedding model on {self.device.upper()} …")
-        self.model = load_with_local_fallback(
-            SentenceTransformer,
-            HF_MODEL_NAME,
-            device=self.device,
+        model_manager.register(
+            "embedder",
+            loader=_load_embedder,
+            approx_gb=0.12,
+            dtype="float16",
         )
-        logger.info("Embedding model ready.")
+        self.model = model_manager.get("embedder")
+        self.device = model_manager.status()["models"]["embedder"]["device"]
+        logger.info(f"Embedding model ready on {self.device.upper()}.")
+
+    def _encode_batch(self, batch: List[str], active_device: str) -> List[List[float]]:
+        if active_device == "cpu" and self.device != "cpu":
+            try:
+                self.model = self.model.to("cpu").float()
+                self.device = "cpu"
+            except Exception:
+                pass
+        with torch.inference_mode():
+            vecs = self.model.encode(
+                batch,
+                batch_size=len(batch),
+                normalize_embeddings=True,
+                show_progress_bar=False,
+                device=active_device,
+            )
+        return vecs.tolist()
 
     def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        return self.model.encode(
-            texts,
-            batch_size=EMBED_BATCH_SIZE,
-            normalize_embeddings=True,
-            show_progress_bar=False,
-            device=self.device,
-        ).tolist()
+        if not texts:
+            return []
+        order, _ = sort_by_length_batches(texts, EMBED_BATCH_SIZE)
+        sorted_texts = [texts[i] for i in order]
+        with model_manager.semaphore.slot(priority=Priority.INGEST):
+            sorted_vecs = run_with_oom_retry(
+                self._encode_batch,
+                sorted_texts,
+                batch_size=EMBED_BATCH_SIZE,
+                device=self.device,
+            )
+        return restore_order(order, sorted_vecs)
 
     def embed_query(self, text: str) -> List[float]:
-        return self.model.encode(
-            text,
-            normalize_embeddings=True,
-            device=self.device,
-        ).tolist()
+        with model_manager.semaphore.slot(priority=Priority.QA):
+            with torch.inference_mode():
+                return self.model.encode(
+                    text,
+                    normalize_embeddings=True,
+                    device=self.device,
+                ).tolist()
 
 
 # ── Qdrant filter ─────────────────────────────────────────────────────────────

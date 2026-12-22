@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     SEMANTIC_SCHOLAR_API_KEY: Optional[str] = None
     REFERENCE_MAX_RESOLVE: int = 40
     SCHOLAR_CACHE_TTL_SECONDS: int = 86400
+    GPU_BUDGET_GB: float = 3.0
+    FORCE_CPU: bool = False
+    RESIDENT_MODELS: str = "embedder,reranker"
 
     @property
     def is_production(self) -> bool:

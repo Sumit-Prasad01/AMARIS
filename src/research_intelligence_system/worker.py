@@ -45,7 +45,13 @@ def _worker_id() -> str:
 
 
 def _release_stage_vram() -> None:
-    """Encourage VRAM cleanup between jobs without dropping resident embeddings."""
+    """Release stage-loaded models and clear CUDA cache between jobs."""
+    try:
+        from src.research_intelligence_system.ml.model_manager import model_manager
+
+        model_manager.release("bart_summarizer")
+    except Exception:
+        pass
     gc.collect()
     try:
         import torch

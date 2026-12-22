@@ -8,6 +8,13 @@ from typing import Dict, List, Tuple
 from sentence_transformers import CrossEncoder
 
 from src.research_intelligence_system.constants import BATCH_SIZE, MODEL_NAME
+from src.research_intelligence_system.ml.model_manager import (
+    Priority,
+    model_manager,
+    restore_order,
+    run_with_oom_retry,
+    sort_by_length_batches,
+)
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 
@@ -26,6 +33,18 @@ def _cache_key(query: str, docs: List[str], top_k: int) -> str:
     return hashlib.md5(raw.encode()).hexdigest()
 
 
+def _load_reranker_model(device: str) -> CrossEncoder:
+    import torch
+
+    kwargs = {"device": device}
+    if device == "cuda":
+        kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
+    try:
+        return load_with_local_fallback(CrossEncoder, MODEL_NAME, **kwargs)
+    except TypeError:
+        return load_with_local_fallback(CrossEncoder, MODEL_NAME, device=device)
+
+
 class _RerankerModel:
     _instance: CrossEncoder | None = None
     _lock = threading.Lock()
@@ -35,21 +54,13 @@ class _RerankerModel:
         if cls._instance is None:
             with cls._lock:
                 if cls._instance is None:
-                    # Reuse the shared BGE cross-encoder if already loaded to avoid duplicate VRAM.
-                    try:
-                        from src.research_intelligence_system.agents.hallucination_detector import (
-                            get_cross_encoder,
-                        )
-
-                        shared = get_cross_encoder()
-                        if shared is not None:
-                            cls._instance = shared
-                            return cls._instance
-                    except Exception:
-                        pass
-
-                    logger.info("Loading reranker model …")
-                    cls._instance = load_with_local_fallback(CrossEncoder, MODEL_NAME)
+                    model_manager.register(
+                        "reranker",
+                        loader=_load_reranker_model,
+                        approx_gb=0.60,
+                        dtype="float16",
+                    )
+                    cls._instance = model_manager.get("reranker")
         return cls._instance
 
 
@@ -72,9 +83,23 @@ def rerank_documents_with_scores(
 
     model = _RerankerModel.get()
     pairs = [(query, d) for d in docs]
-    scores: List[float] = []
-    for i in range(0, len(pairs), BATCH_SIZE):
-        scores.extend(float(s) for s in model.predict(pairs[i : i + BATCH_SIZE]))
+    order, _ = sort_by_length_batches(pairs, BATCH_SIZE, key=lambda p: len(p[0]) + len(p[1]))
+    sorted_pairs = [pairs[i] for i in order]
+
+    def _predict(batch: List[Tuple[str, str]], active_device: str) -> List[float]:
+        import torch
+
+        if active_device == "cpu" and hasattr(model, "model"):
+            try:
+                model.model.to("cpu").float()
+            except Exception:
+                pass
+        with torch.inference_mode():
+            return [float(s) for s in model.predict(batch)]
+
+    with model_manager.semaphore.slot(priority=Priority.QA):
+        sorted_scores = run_with_oom_retry(_predict, sorted_pairs, batch_size=BATCH_SIZE)
+    scores = restore_order(order, sorted_scores)
 
     ranked = sorted(
         [(idx, d, s) for idx, (d, s) in enumerate(zip(docs, scores))],

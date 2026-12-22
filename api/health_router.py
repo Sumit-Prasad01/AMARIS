@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from src.research_intelligence_system.config.settings import settings
 from src.research_intelligence_system.database.database import check_db_health
 from src.research_intelligence_system.knowledge_graph.neo4j_service import check_neo4j_health
+from src.research_intelligence_system.ml.model_manager import get_gpu_memory_info
 from src.research_intelligence_system.rag.vector_store import check_qdrant_health
 from src.research_intelligence_system.services.redis_service import check_redis_health
 
@@ -39,6 +40,7 @@ async def _readiness_payload() -> Tuple[bool, Dict[str, Any]]:
         "neo4j": "ok" if neo4j_ok else "unreachable",
         "openrouter": {"configured": bool(settings.OPENROUTER_API_KEY)},
         "tavily": {"configured": bool(settings.TAVILY_API_KEY)},
+        "gpu": get_gpu_memory_info(),
     }
 
 

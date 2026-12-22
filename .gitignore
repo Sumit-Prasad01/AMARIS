@@ -80,5 +80,7 @@ hf_cache/
 AMARIS_IMPLEMENTATION_PLAN.md
 docs/*
 !docs/EVALUATION.md
+!docs/GPU_BUDGET.md
+!docs/LOCAL_MODELS_OPTIMIZATION_PLAN.md
 evaluation/datasets/pdfs/
 uv.lock

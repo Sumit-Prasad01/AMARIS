@@ -64,6 +64,7 @@ from src.research_intelligence_system.agents.literature_review_agent import Lite
 from src.research_intelligence_system.agents.summarizer_agent import SummarizerAgent
 from src.research_intelligence_system.constants import COLLECTION_NAME
 from src.research_intelligence_system.core.llm_limiter import notify_llm_complete
+from src.research_intelligence_system.ml.model_manager import get_gpu_memory_info
 from src.research_intelligence_system.database.job_repository import (
     create_job_stage,
     finish_job_stage,
@@ -404,6 +405,15 @@ async def _execute_tracked_stage(
     finally:
         duration_ms = (time.monotonic() - t0) * 1000.0
         usage = end_stage_usage(usage_tok)
+        try:
+            vram = get_gpu_memory_info()
+            if vram.get("cuda_available"):
+                logger.info(
+                    f"[VRAM] stage={stage} alloc={vram['allocated_mb']}MB "
+                    f"peak={vram['max_allocated_mb']}MB free={vram['free_mb']}MB"
+                )
+        except Exception:
+            pass
         if stage_row_id and db is not None:
             try:
                 async with db_lock:

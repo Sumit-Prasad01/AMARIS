@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, TypedDict
 from src.research_intelligence_system.rag.llm import OpenRouterChatModel, load_llm
 from langgraph.graph import END, StateGraph
 from src.research_intelligence_system.core.llm_limiter import wait_for_llm
+from src.research_intelligence_system.ml.model_manager import Priority, model_manager
 from src.research_intelligence_system.utils.hf_loader import load_with_local_fallback
 from src.research_intelligence_system.utils.logger import get_logger
 from src.research_intelligence_system.utils.observability import (
@@ -30,38 +31,47 @@ def _get_llm(llm_id: str) -> OpenRouterChatModel:
     return load_llm(model=llm_id, temperature=0.1)
 
 
-# ── Singleton BART model ──────────────────────────────────────────────────────
+# ── Stage-loaded BART model (managed by ModelManager) ─────────────────────────
+def _load_bart_bundle(device: str) -> Dict[str, Any]:
+    import torch
+    from transformers import BartForConditionalGeneration, BartTokenizer
+
+    logger.info(f"Loading BART on {device.upper()} (stage-loaded, fp16={device == 'cuda'}) …")
+    tokenizer = load_with_local_fallback(
+        BartTokenizer.from_pretrained,
+        "facebook/bart-large-cnn",
+    )
+    load_kwargs = {"torch_dtype": torch.float16} if device == "cuda" else {}
+    model_obj = load_with_local_fallback(
+        BartForConditionalGeneration.from_pretrained,
+        "facebook/bart-large-cnn",
+        **load_kwargs,
+    ).to(device)
+    model_obj.eval()
+    return {"tokenizer": tokenizer, "model": model_obj, "device": device}
+
+
+def _unload_bart_bundle(bundle: Dict[str, Any]) -> None:
+    model_obj = bundle.get("model") if isinstance(bundle, dict) else None
+    if model_obj is not None and hasattr(model_obj, "to"):
+        model_obj.to("cpu")
+    if isinstance(bundle, dict):
+        bundle.clear()
+
+
 class _BARTModel:
-    _instance = None
-    _tokenizer = None
-    _model_obj = None
-    _device = "cpu"
     _lock = threading.Lock()
 
     @classmethod
-    def get(cls):
-        if cls._instance is None:
-            with cls._lock:
-                if cls._instance is None:
-                    from transformers import BartForConditionalGeneration, BartTokenizer
-                    import torch
-
-                    cls._device = "cuda" if torch.cuda.is_available() else "cpu"
-                    logger.info(f"Loading BART on {cls._device.upper()} …")
-                    cls._tokenizer = load_with_local_fallback(
-                        BartTokenizer.from_pretrained,
-                        "facebook/bart-large-cnn",
-                    )
-                    load_kwargs = {"torch_dtype": torch.float16} if cls._device == "cuda" else {}
-                    cls._model_obj = load_with_local_fallback(
-                        BartForConditionalGeneration.from_pretrained,
-                        "facebook/bart-large-cnn",
-                        **load_kwargs,
-                    ).to(cls._device)
-                    cls._model_obj.eval()
-                    cls._instance = True
-                    logger.info("BART ready.")
-        return cls
+    def register(cls) -> None:
+        model_manager.register(
+            "bart_summarizer",
+            loader=_load_bart_bundle,
+            approx_gb=0.90,
+            policy="stage",
+            unloader=_unload_bart_bundle,
+            dtype="float16",
+        )
 
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -101,20 +111,32 @@ Return ONLY the summary text, no JSON, no headers."""
 
 
 # ── Core BART summarization ───────────────────────────────────────────────────
-def _bart_summarize(text: str, max_tokens: int, min_tokens: int = 30) -> str:
+def _bart_summarize(
+    text: str,
+    max_tokens: int,
+    min_tokens: int = 30,
+    bundle: Optional[Dict[str, Any]] = None,
+) -> str:
     if len(text) < _MIN_INPUT_CHARS:
         return text
     import torch
 
-    m = _BARTModel.get()
-    inputs = m._tokenizer(
+    if bundle is None:
+        _BARTModel.register()
+        with model_manager.acquire("bart_summarizer", priority=Priority.ANALYSIS) as b:
+            return _bart_summarize(text, max_tokens=max_tokens, min_tokens=min_tokens, bundle=b)
+
+    tokenizer = bundle["tokenizer"]
+    model_obj = bundle["model"]
+    device = bundle["device"]
+    inputs = tokenizer(
         text[:3000],
         return_tensors="pt",
         truncation=True,
         max_length=1024,
-    ).to(m._device)
+    ).to(device)
     with torch.inference_mode():
-        ids = m._model_obj.generate(
+        ids = model_obj.generate(
             inputs["input_ids"],
             max_length=max_tokens,
             min_length=min_tokens,
@@ -122,12 +144,12 @@ def _bart_summarize(text: str, max_tokens: int, min_tokens: int = 30) -> str:
             num_beams=4,
             early_stopping=True,
         )
-    return m._tokenizer.decode(ids[0], skip_special_tokens=True)
+    return tokenizer.decode(ids[0], skip_special_tokens=True)
 
 
-def _summarize_section_task(args: tuple) -> tuple:
+def _summarize_section_task(args: tuple, bundle: Optional[Dict[str, Any]] = None) -> tuple:
     section, text, max_tok = args
-    summary = _bart_summarize(text, max_tokens=max_tok)
+    summary = _bart_summarize(text, max_tokens=max_tok, bundle=bundle)
     return section, summary
 
 
@@ -161,16 +183,13 @@ def _bart_sections_node(state: SummaryState) -> SummaryState:
         return {**state, "section_summaries": {}, "error": "no valid sections"}
 
     try:
-        # Run sequentially to avoid 3x concurrent beam-search VRAM spikes on 4 GB GPUs.
-        section_summaries = dict(_summarize_section_task(t) for t in tasks)
-        try:
-            import torch
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
-        logger.info(f"[SUMMARIZER] {len(section_summaries)} sections summarized")
+        # Acquire BART as a stage-loaded model so it releases VRAM right after summarization.
+        _BARTModel.register()
+        with model_manager.acquire(
+            "bart_summarizer", priority=Priority.ANALYSIS, release_on_exit=True
+        ) as bundle:
+            section_summaries = dict(_summarize_section_task(t, bundle=bundle) for t in tasks)
+        logger.info(f"[SUMMARIZER] {len(section_summaries)} sections summarized (BART released)")
         return {**state, "section_summaries": section_summaries, "error": ""}
 
     except Exception as e:
